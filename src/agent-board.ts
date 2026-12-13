@@ -42,6 +42,9 @@ interface StatusFacts {
 
 /** This plugin's mark for a Session: its Harness and whether that Harness is still loaded. */
 export interface HarnessMark {
+  review?: string
+  overlap?: boolean
+  sideParent?: string
   harness: string
   /** An external Harness has a live process; a DSH Session is loaded as an agent. */
   running: boolean
@@ -131,4 +134,14 @@ export function residentRows<Id extends string>(
       || pendingKind(status?.pendingInteraction?.kind) !== undefined || (status?.running ?? summary.running)) return []
     return [{ id, title: summary.displayTitle, workspace: basename(summary.cwd), updatedAt: summary.updatedAt, state: 'resident' as const }]
   }).sort((a, b) => b.updatedAt - a.updatedAt)
+}
+
+/** Search within a status tab, leaving its overall count alone. */
+export function filterBoard<Id extends string>(rows: AgentRow<Id>[], marks: ReadonlyMap<string, HarnessMark>, query: string) {
+  const terms = query.toLowerCase().trim().split(/\s+/)
+  return rows.filter(row => {
+    const mark = marks.get(row.id)
+    const text = [row.workspace, row.title, mark?.harness, mark?.review].join(' ').toLowerCase()
+    return terms.every(term => text.includes(term))
+  })
 }

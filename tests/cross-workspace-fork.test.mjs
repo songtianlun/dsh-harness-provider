@@ -224,6 +224,37 @@ test('后端 harness.fork 支持跨工作区、仅带本轮上下文、切换 Ha
     assert.equal(preClearBinding.clearedThroughSeq, undefined);
     assert.deepEqual(preClearBinding.carry, { throughSeq: 4 });
 
+    await assert.rejects(service.fork({ sessionId: 'src-1', atSeq: 7, sideChat: true, harness: 'dsh' }), /只读/);
+    await assert.rejects(service.fork({ sessionId: 'src-1', atSeq: 7, sideChat: true, harness: 'codex', workspaceId: 'ws-b' }), /原工作区/);
+    const side = await service.fork({ sessionId: 'src-1', atSeq: 7, sideChat: true, harness: 'codex' });
+    const locked = await service.bindings.readDelegated(side.sessionId);
+    assert.equal(locked.delegation.discussion, true);
+    assert.equal(locked.delegation.parentSessionId, 'src-1');
+    assert.equal(locked.nativeRef, undefined);
+    assert.equal(locked.permission, 'read-only');
+    assert.equal(locked.carry.throughSeq, 8);
+    await assert.rejects(service.fork({ sessionId: side.sessionId, atSeq: 7 }), /只读/);
+
+    // 交接到 Codex（seq 4 之前由编辑后的交接内容代替）后又跑了一轮：旁聊带到所选位置，并保留交接内容
+    await service.bindings.write({
+      version: 1, sessionId: 'src-1', harness: 'codex', cwd: wsAPath, locked: true,
+      nativeRef: { harnessId: 'codex', nativeSessionId: 'native-after-handoff', formatVersion: 1 },
+      carry: { handoff: '交接摘要', reason: 'switch', throughSeq: 4 },
+      turns: [{ turn: 2, key: 'k2' }],
+    });
+    const handedSide = await service.bindings.readDelegated((await service.fork({ sessionId: 'src-1', atSeq: 7, sideChat: true, harness: 'claude-code' })).sessionId);
+    assert.deepEqual(handedSide.carry, { throughSeq: 8, handoff: '交接摘要', handoffThrough: 4 });
+    const handedRecord = branchTranscript(sourceEvents, handedSide.carry.throughSeq, 40000, handedSide.carry);
+    assert.match(handedRecord, /交接摘要/);
+    assert.match(handedRecord, /第二轮回答/);
+    assert.doesNotMatch(handedRecord, /第一轮问题/);
+    // 普通跨 Harness 分支同样带上交接之后在 Codex 上跑的轮次
+    const handedBranch = await service.bindings.read((await service.fork({ sessionId: 'src-1', atSeq: 7, scope: 'all', harness: 'claude-code' })).sessionId);
+    assert.deepEqual(handedBranch.carry, { throughSeq: 8, handoff: '交接摘要', handoffThrough: 4 });
+    // 分支点早于交接边界时，交接内容不再适用，退回原始记录
+    const early = await service.bindings.read((await service.fork({ sessionId: 'src-1', atSeq: 2, scope: 'all', harness: 'claude-code' })).sessionId);
+    assert.deepEqual(early.carry, { throughSeq: 3 });
+
     // 5. 源会话包含历史 workspace-root/change 指向旧目录时，跨工作区分支仍把活动工作目录重置为目标工作区
     const movedEvents = [
       ...makeSessionEvents(),
@@ -424,6 +455,17 @@ const WrappedTurnTail = entries[0].component as any;
 function App() {
   return <>
     <WrappedTurnTail sessionId="src-1" forkAt={() => {}} />
+    <SessionTools sessionId="src-1" t={t} parent={async () => window.side ? 'parent' : undefined}
+      limit={async (_,action) => ({at: 1900000000000, scheduled:action === 'schedule'})}
+      overlaps={async () => []}
+      quote={async (id,text) => { window.quoted = { id, text } }}
+      workflow={async input => {
+        if(input.template) window.saved = input.template;
+        return window.saved ? [{...window.saved,id:'demo',trigger:'daily',time:'10:30',status:'ready',step:0}] : []
+      }}
+      reports={async () => [{turn: 3,harness:'Codex',model:'GPT-5.4',thinking:'high',status:'succeeded',
+        started:1800000000000,ended:1800000080000,tokens:3000,checks:[{name:'npm run check',code:0}],files:[{path:'src/client.tsx',added:32,removed:8}]}]}
+      review={async () => []} />
     <ForkDialogOverlay
       subscribe={subscribe}
       close={close}
@@ -463,6 +505,63 @@ createRoot(root).render(<App />);
     page.on('pageerror', err => { throw err; });
     await page.setContent('<!doctype html><html><body></body></html>');
     await page.addScriptTag({ content: bundle.outputFiles[0].text });
+
+    const tools = page.getByRole('button', { name: '会话工具' });
+    await page.evaluate(() => {
+      const node = document.createElement('div');
+      node.dataset.chatTurn = '7';
+      node.dataset.tool = 'test';
+      node.textContent = '选中一段日志';
+      document.body.appendChild(node);
+      window.getSelection().selectAllChildren(node);
+    });
+    await tools.click();
+    const panel = page.getByRole('dialog', { name: '会话工具' });
+    assert.match(await panel.locator('textarea').first().inputValue(), /7.*test.*\n选中一段日志/);
+    await panel.locator('textarea').first().fill('x'.repeat(12001));
+    await panel.getByText('多模型只读评审').click();
+    await expect(panel.getByRole('alert').filter({ hasText: '12001 / 12000' })).toBeVisible();
+    assert.equal(await panel.getByText('用上方问题发起双评审').isDisabled(), true);
+    await mkdir('.cache/acceptance', {recursive:true});
+    await panel.getByText('多模型只读评审').scrollIntoViewIfNeeded();
+    await panel.screenshot({path: '.cache/acceptance/too-long.png'});
+    await panel.getByText('多模型只读评审').click();
+    await panel.locator('textarea').first().fill('');
+    await expect(panel.getByRole('alert').filter({ hasText: '/ 12000' })).toHaveCount(0);
+    await panel.getByText('本次恢复后继续').click();
+    await expect(panel.getByText('取消续跑')).toBeVisible();
+    await panel.getByText('工作流', {exact: true}).click();
+    await panel.getByPlaceholder('名称', {exact: true}).fill('提交前检查');
+    await panel.getByPlaceholder(/每行一个步骤/).fill('核对差异\n?运行检查');
+    await panel.getByText('保存工作流', {exact: true}).click();
+    await page.waitForFunction(() => window.saved);
+    assert.equal(await page.evaluate(() => window.saved.trigger), 'manual');
+    assert.equal(await page.evaluate(() => window.saved.steps[1].approval), true);
+    await panel.getByText('复用步骤').click({timeout:1500});
+    assert.equal(await panel.getByPlaceholder(/每行一个步骤/).inputValue(), '核对差异\n?运行检查');
+    assert.equal(await panel.locator('select').first().inputValue(), 'manual');
+    await panel.getByText('工作流', {exact: true}).click();
+    await panel.getByText('轮次报告与用量').click();
+    await expect(panel.getByText(/src\/client.tsx/)).toBeVisible();
+    await mkdir('.cache/acceptance', {recursive:true});
+    await panel.screenshot({path: '.cache/acceptance/session.png'});
+    await page.setViewportSize({width:390,height:844});
+    await panel.screenshot({path: '.cache/acceptance/session-mobile.png'});
+    assert.ok(await panel.evaluate(el => el.scrollWidth <= el.clientWidth));
+    await expect(panel.getByText('取消续跑')).toBeInViewport();
+    await panel.getByText('引用交付报告').click();
+    await expect(panel).toBeHidden();
+    const report = await page.evaluate(() => window.quoted);
+    assert.equal(report.id,'src-1');
+    assert.match(report.text,/npm run check.*通过/);
+    assert.match(report.text,/src\/client.tsx/);
+    await page.evaluate(() => {window.side = true});
+    await tools.click();
+    await panel.locator('textarea').first().fill('只带回这条结论');
+    await panel.getByText('带回主会话').click();
+    await expect(panel).toBeHidden();
+    assert.deepEqual(await page.evaluate(() => window.quoted), {id:'parent',text:'只带回这条结论'});
+    await page.setViewportSize({ width:1280, height:800 });
 
     // Click wrapped host branch button -> opens ForkDialogOverlay
     await page.locator('#host-branch-btn').click();
@@ -526,4 +625,15 @@ createRoot(root).render(<App />);
   } finally {
     await browser.close();
   }
+});
+
+test('独立评审只读取对应请求的回复，不包含继承的历史和手动追问', async () => {
+  const events = makeSessionEvents();
+  const service = {
+    bindings: {serial: async (_,fn) => fn()},
+    reviewers: new Map([['s',[{name:'codex', id:'child', rpc:'r1'}]]]),
+    agent: async () => ({session:{snapshotEvents:()=>events}}),hasPendingRequest:()=>false,
+  };
+  const rows = await HarnessService.prototype.peerReview.call(service,{sessionId:'s',action:'read'});
+  assert.equal(rows[0].answer,'第一轮回答');
 });

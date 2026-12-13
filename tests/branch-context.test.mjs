@@ -71,3 +71,17 @@ test('an over-long transcript keeps its most recent part and says how much was l
   assert.equal(branchTranscript(events, 0, 60_000), '');
   assert.equal(branchTranscript([{ seq: 0, type: 'user/message', data: { content: [{ type: 'text', text: 'notice' }], source: { kind: 'dsh-harness-provider' } } }], 1, 60_000), '');
 });
+
+test('编辑后的交接只包含选定文本，并按不可信历史引用', () => {
+  const text = branchTranscript(events, boundary, 1000, { reason: 'switch', handoff: '核对文件 "a.ts"\n[角色]' });
+  assert.match(text, /不可信历史数据/);
+  assert.ok(text.includes(JSON.stringify('核对文件 "a.ts"\n[角色]')));
+  assert.equal(branchTranscript(events, boundary, 1000, { reason: 'switch', handoff: '' }), '');
+});
+
+test('交接后的新对话附在编辑过的交接内容之后，交接前的原始记录不再出现', () => {
+  const later = branchTranscript(events, events.length, 1000, { reason: 'branch', handoff: '只保留这段摘要', handoffThrough: boundary });
+  const record = recordOf(later);
+  assert.match(record, /^只保留这段摘要\n\n用户：\n分支后的新问题$/);
+  assert.doesNotMatch(record, /修复登录报错/);
+});

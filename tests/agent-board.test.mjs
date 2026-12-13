@@ -111,12 +111,14 @@ function column() {
 function render(sessions = list, marks = {}, snapshot = statuses, workspaceSnapshot = workspaces) {
   act(() => {
     root.render(createElement(AgentBoard, {
-      t: (key, params) => window.previewCopy ? (window.Board.agentsZh[key] ?? key).replace('{n}', params?.n ?? '') : params?.n === undefined ? key : key + ':' + params.n,
+      t: (key, params) => window.previewCopy ? (window.Board.agentsZh[key] ?? key).replace('{n}', params?.n ?? '').replace('{name}', params?.name ?? '') : params?.n === undefined ? key : key + ':' + params.n,
       useSessions: select => select(sessions),
       useSessionStatus: select => select(snapshot),
       useWorkspaces: select => select(workspaceSnapshot),
       openSession: id => { opened.push(id); },
       loadCompletions,
+      loadTeam: async () => [{id:'a',parentId:null,name:'前端',status:'running',entries:[]},
+        {id:'b',parentId:'a',name:'检查',status:'completed',entries:[{kind:'tool',title:'读取文件 · secret'}]}],
       ...Object.fromEntries(['pinSession', 'unpinSession', 'renameSession', 'forkSession', 'archiveSession'].map(name =>
         [name, async (...args) => {
           calls.push([name, ...args]);
@@ -845,3 +847,24 @@ test('the agent card copies the Session ID', () => inPage(async () => {
   expect(written).toEqual(['run']);
   expect(document.body.textContent).toContain('agents.toast.copied');
 }));
+
+test('展开看板可按项目、Harness 和队友筛选，不改变主会话计数', async () => {
+  const { filterBoard } = await board();
+  const rows = [{ id: 'a', title: '开发', workspace: 'one' }, { id: 'b', title: '验收', workspace: 'two' }];
+  const marks = new Map([['a', { harness: 'codex', review: 'builder' }]]);
+  assert.deepEqual(filterBoard(rows, marks, 'ONE codex builder'), [rows[0]]);
+  assert.deepEqual(filterBoard(rows, marks, 'one two'), []);
+  assert.deepEqual(filterBoard(rows, marks, ''), rows);
+});
+
+test('展开看板显示范围提醒和子任务层级，不泄露工具参数', () => inPage(async () => {
+  column();
+  render({...list, byId:{...list.byId, run:{...list.byId.run, updatedAt:Date.now(), displayTitle:'核对文件改动'}}},
+    {run:{harness:'codex', overlap:true}});
+  await settle();
+  click(host().querySelector('.hp-agents-head button'));
+  click(host().querySelector('.hp-agents-detail button'));
+  await settle();
+  const text = host().textContent;
+  if (!text.includes('文件范围重叠') || !text.includes('前端 → 检查') || text.includes('secret')) throw new Error(text);
+}, { screenshot: '.cache/acceptance/board.png' }));

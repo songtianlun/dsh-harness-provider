@@ -24,6 +24,7 @@ import type { Settings } from './settings.js';
 import type { UiWorkspace } from '@deepseek-ai/dsh-client-ui-workspace/client';
 import { AgentBoard, agentsEn, agentsZh, type AgentBoardInjected } from './agent-board-view.js';
 import { SubagentCleanup, SubagentCleanupFooter, subagentCleanupEn, subagentCleanupStyles, subagentCleanupZh, type SubagentCleanupInjected } from './subagent-cleanup.js';
+import { pickElement } from './browser-reference.js';
 import { parseLocalFileUrl, sessionFileResource } from './file-links.js';
 import { contribution, SETTINGS_ENTRY, type stateSchema, type modelsSchema, type usageSchema, type quotaSchema, type secretStatusSchema, type subagentsSchema, type pluginsSchema, type settingsViewSchema, type updateSettingsRequest, type workspacesSchema, type directoriesSchema } from './remote.js';
 import type { z } from 'zod';
@@ -46,7 +47,20 @@ type RewindMode = z.infer<typeof rewindModeSchema>;
 type RewindDiff = z.infer<typeof rewindDiffSchema>;
 /** A row of the linked-projects panel: a registered project, or (`custom`) a directory picked for this session alone. */
 type Project = Workspaces[number] & { linked: boolean; custom?: true };
+type Flow = z.infer<typeof import('./remote.js').flowRow>;
+type FlowInput = z.input<typeof import('./remote.js').workflowRequest>;
+type Report = z.infer<typeof import('./remote.js').reportSchema>;
+type Reviewer = z.infer<typeof import('./remote.js').reviewerSchema>;
+type ReviewAction = 'read' | 'start' | 'summarize';
+type Handoff = { text: string; last: string; seq: number };
+type Overlap = { owner: string; tasks: string; paths: string[] };
 type Api = {
+  workflow(request: FlowInput): Promise<RemoteResult<Flow[]>>;
+  reports(request: { sessionId: string }): Promise<RemoteResult<Report[]>>;
+  peerReview(request: { sessionId: string; action: ReviewAction; task?: string }): Promise<RemoteResult<Reviewer[]>>;
+  handoff(request: {sessionId: string}): Promise<RemoteResult<Handoff>>;
+  notifyOverlap(request: {sessionId: string; warning: Overlap}): Promise<RemoteResult<null>>;
+  overlaps(request: {sessionId: string}): Promise<RemoteResult<Overlap[]>>;
   recover(request: {sessionId: string; action: 'check' | 'unlock'}): Promise<RemoteResult<State & {detail: string}>>;
   secretStatus(request: {sessionId: string}): Promise<RemoteResult<SecretStatus>>;
   answerSecret(request: {sessionId: string; id: string; answers: Record<string,string[]>; cancelled?: boolean}): Promise<RemoteResult<{accepted: boolean}>>;
@@ -54,10 +68,10 @@ type Api = {
   availableHarnesses(request: Record<string, never>): Promise<RemoteResult<State['harness'][]>>;
   harnessCatalog?(request: Record<string, never>): Promise<RemoteResult<HarnessMeta[]>>;
   dispatchModels?(request: {harness: State['harness']}): Promise<RemoteResult<Models>>;
-  select(request: {sessionId: string; harness: State['harness']}): Promise<RemoteResult<State>>;
+  select(request: {sessionId: string; harness: State['harness']; handoff?: { seq: number; text: string }}): Promise<RemoteResult<State>>;
   models(request: {sessionId: string; harness?: Exclude<State['harness'], 'dsh'>; workspaceId?: string}): Promise<RemoteResult<Models>>;
   workspaces(request: {sessionId: string}): Promise<RemoteResult<Workspaces>>;
-  fork?(request: {sessionId: string; atSeq?: number; workspaceId?: string; scope?: 'all' | 'turn'; harness?: State['harness']}): Promise<RemoteResult<{sessionId: string}>>;
+  fork?(request: {sideChat?: boolean; sessionId: string; atSeq?: number; workspaceId?: string; scope?: 'all' | 'turn'; harness?: State['harness']}): Promise<RemoteResult<{sessionId: string}>>;
   selectModel(request: {sessionId: string; model: string}): Promise<RemoteResult<State>>;
   selectThinking(request: {sessionId: string; thinking: string}): Promise<RemoteResult<State>>;
   selectPermission(request: {sessionId: string; permission: string}): Promise<RemoteResult<State>>;
@@ -65,13 +79,15 @@ type Api = {
   linkProjects(request: {sessionId: string; workspaceIds: string[]; paths?: string[]}): Promise<RemoteResult<State>>;
   directories(request: {sessionId: string; path?: string}): Promise<RemoteResult<Directories>>;
   usage(request: {sessionId: string}): Promise<RemoteResult<Usage>>;
-  harnesses(request: {sessionIds: string[]}): Promise<RemoteResult<Record<string, {harness: State['harness']; delegated: boolean; running: boolean; cwd?: string}>>>;
+  harnesses(request: {sessionIds: string[]}): Promise<RemoteResult<Record<string, {harness: State['harness']; delegated: boolean; running: boolean; sideParent?: string; cwd?: string}>>>;
   completions(request: {sessionIds: string[]}): Promise<RemoteResult<Record<string, number | null>>>;
   quota(request: {sessionId: string; provider?: string}): Promise<RemoteResult<Quota>>;
   watchQuota(request: {sessionId: string}, signal?: AbortSignal): AsyncIterable<null>;
   watchDispatch?(request: Record<string, never>, signal?: AbortSignal): AsyncIterable<PendingDispatch>;
   answerDispatch?(request: DispatchAnswer): Promise<RemoteResult<{accepted: boolean}>>;
   viewing(request: {sessionId: string}): Promise<RemoteResult<null>>;
+  boardMembers(request: {sessionId: string}): Promise<RemoteResult<Subagents>>;
+  continuation(request: {sessionId: string; action: 'read' | 'schedule' | 'cancel'}): Promise<RemoteResult<LimitState>>;
   subagents(request: {sessionId: string}): Promise<RemoteResult<Subagents>>;
   subagentCleanup(request: {sessionId: string}): Promise<RemoteResult<{removed: string[]; direct: string[]}>>;
   removeSubagents(request: {sessionId: string; all?: boolean}): Promise<RemoteResult<{removed: string[]; direct: string[]}>>;
@@ -145,6 +161,15 @@ const zh = {
   dispatchConfirmShared: '共用当前目录', dispatchConfirmWorktree: '使用独立 worktree', dispatchConfirmWorktreeHint: '独立 worktree 隔离修改，每轮结束后询问是否合并',
   dispatchConfirmHint: '已按后台默认配置预选，可直接确认或修改后派出', dispatchConfirmSubmit: '确认派出', dispatchConfirmSubmitting: '正在派出…', dispatchConfirmLoadingModels: '正在加载该 Harness 选项…',
   forkDialogTitle: '在新对话中分支', forkDialogWorkspace: '目标工作区', forkDialogCurrent: '当前',
+  flow_flows: '工作流', flow_flowName: '名称', flow_flowSteps: '每行一个步骤，行首加 ? 表示执行前审批', flow_manual: '手动', flow_daily: '每天（主机时间）', flow_completed: '本会话完成', flow_testFailed: '测试命令失败', flow_flowSave: '保存工作流', flow_flowRefresh: '刷新', flow_run: '执行', flow_approve: '批准此步骤', flow_retryStep: '重试此步骤', flow_pause: '停止后续步骤', flow_resume: '恢复触发', flow_removeFlow: '移除', flow_confirmRemove: '确定移除该工作流？', flow_ready: '待执行', flow_approval: '待审批', flow_queued: '排队中', flow_paused: '已暂停', flow_done: '已完成', flow_failed: '失败，重试前请核对执行结果', flow_running: '执行中', flow_flowWarning: '沿用本会话权限，自动触发会消耗额度。暂停不打断正在执行的轮次。',
+  pickElement: '点选页面元素', restrictedPage: '页面受限，可补充选区文字，或在聊天输入框粘贴截图。', copyClip: '复制局部截图', clipCopied: '已复制，可粘贴到聊天',
+  excerptSource: '补充来源（如 src/app.ts:12–18 或终端命令）',
+  reuseSteps: '复用步骤', quoteReport: '引用交付报告',
+  cacheHits: '缓存读取', checkPassed: '通过', taskTemplate: '目标\n\n已完成\n\n待办与约束\n\n验证证据\n',
+  reportTitle: '轮次报告与用量', reportNone: '暂无可用的轮次记录', reportUnknown: '未记录', testsLabel: '验证命令', reviewTitle: '多模型只读评审', reviewStart: '用上方问题发起双评审', reviewHint: '分别创建 Codex 和 Claude Code 只读旁聊。汇总时另开一次 Codex 旁聊。', tooLong: '内容过长：{n} / {max} 字符', reviewRefresh: '刷新结果', reviewSum: '汇总共识与分歧', allModels: '全部模型', reportFiles: '期间文件变化', reportTurn: '第 {n} 轮', reportOK: '完成', reportFailed: '失败', reportRunning: '进行中', reportStop: '中断',
+  transfer: '交接预览', transferNow: '确认交接', overlap: '文件范围重叠', notifyOwner: '通知 {name}', notifyTeam: '将提醒放进草稿', transferHint: '可编辑交接内容。目标将使用新的原生上下文，权限按目标设置。', summary: '任务摘要',
+  resumeOnce: '本次恢复后继续', cancelResume: '取消续跑', resetTime: '额度预计恢复，重启后计划失效', quoteHint: '选中文字后打开，或在此粘贴要引用的内容',
+  sideChat: '只读旁聊', sideChatHint: '共享当前目录，只读分析，不会修改主会话。', quoteSelection: '引用选段', quoteParent: '带回主会话', quoteFailed: '无法插入，请保留选段并重试', toolsMenu: '会话工具',
   forkDialogScope: '上下文范围', forkDialogScopeAll: '全部上下文', forkDialogScopeTurn: '仅当前轮次',
   forkDialogScopeAllHint: '带入至此轮的全部上下文（与默认分支行为一致）',
   forkDialogScopeTurnHint: '仅带入本轮的提问与助手回复，不带更早的历史',
@@ -227,6 +252,15 @@ const en: Record<keyof typeof zh,string> = {
   dispatchConfirmShared:'Shared directory', dispatchConfirmWorktree:'Isolated worktree', dispatchConfirmWorktreeHint:'Changes stay isolated and prompt to merge after each turn',
   dispatchConfirmHint:'Prefilled with backend defaults; confirm as is or customize before dispatching', dispatchConfirmSubmit:'Dispatch', dispatchConfirmSubmitting:'Dispatching…', dispatchConfirmLoadingModels:'Loading Harness options…',
   forkDialogTitle:'Branch into new conversation', forkDialogWorkspace:'Target workspace', forkDialogCurrent:'Current',
+  flow_flows: 'Workflows', flow_flowName: 'Name', flow_flowSteps: 'One step per line. Prefix with ? to require approval.', flow_manual: 'Manual', flow_daily: 'Daily (host time)', flow_completed: 'Session completed', flow_testFailed: 'Test command failed', flow_flowSave: 'Save workflow', flow_flowRefresh: 'Refresh', flow_run: 'Run', flow_approve: 'Approve step', flow_retryStep: 'Retry step', flow_pause: 'Stop next steps', flow_resume: 'Resume trigger', flow_removeFlow: 'Remove', flow_confirmRemove: 'Remove this workflow?', flow_ready: 'Ready', flow_approval: 'Approval required', flow_queued: 'Queued', flow_paused: 'Paused', flow_done: 'Done', flow_failed: 'Failed. Check results before retrying.', flow_running: 'Running', flow_flowWarning: 'Uses this session’s permissions. Automation consumes quota. Pausing does not interrupt a running turn.',
+  pickElement: 'Pick page element', restrictedPage: 'Restricted page. Add selected text or paste a screenshot into chat.', copyClip: 'Copy screenshot', clipCopied: 'Copied. Paste into chat.',
+  excerptSource: 'Add a source (file:lines or terminal command)',
+  reuseSteps: 'Reuse steps', quoteReport: 'Quote delivery report',
+  cacheHits: 'Cache read', checkPassed: 'Passed', taskTemplate: 'Goal\n\nProgress\n\nNext steps and constraints\n\nEvidence\n',
+  reportTitle: 'Turn reports and usage', reportNone: 'No recorded turns', reportUnknown: 'Unavailable', testsLabel: 'Checks', reviewTitle: 'Independent read-only review', reviewStart: 'Ask both reviewers', reviewHint: 'Starts separate Codex and Claude Code read-only chats. Summarizing uses an additional Codex chat.', tooLong: 'Too long: {n} / {max} characters', reviewRefresh: 'Refresh', reviewSum: 'Summarize agreements and differences', allModels: 'All models', reportFiles: 'File changes during turn', reportTurn: 'Turn {n}', reportOK: 'Completed', reportFailed: 'Failed', reportRunning: 'Running', reportStop: 'Interrupted',
+  transfer: 'Preview handoff', transferNow: 'Hand off', overlap: 'Overlapping files', notifyOwner: 'Notify {name}', notifyTeam: 'Quote warning', transferHint: 'Edit the handoff. The new session uses the target permissions.', summary: 'Task summary',
+  resumeOnce: 'Continue once after reset', cancelResume: 'Cancel continuation', resetTime: 'Quota reset. Restart cancels the plan', quoteHint: 'Select text before opening, or paste an excerpt here',
+  sideChat: 'Read-only side chat', sideChatHint: 'Read-only analysis in this directory. Leaves the original chat unchanged.', quoteSelection: 'Quote selection', quoteParent: 'Quote in main chat', quoteFailed: 'Could not insert. Keep the selection and retry.', toolsMenu: 'Session tools',
   forkDialogScope:'Context scope', forkDialogScopeAll:'All context', forkDialogScopeTurn:'This turn only',
   forkDialogScopeAllHint:'Carries all conversation context up through this turn (default behavior)',
   forkDialogScopeTurnHint:'Carries only this turn\'s prompt and reply without earlier history',
@@ -1227,7 +1261,7 @@ export type ForkDialogInjected = {
   close: () => void;
   loadState: (sessionId: string) => Promise<State>;
   loadWorkspaces: (sessionId: string) => Promise<Workspaces>;
-  fork: (request: { sessionId: string; atSeq: number; workspaceId?: string; scope: 'all' | 'turn'; harness: State['harness'] }) => Promise<{ sessionId: string }>;
+  fork: (request: { sideChat?: boolean; sessionId: string; atSeq: number; workspaceId?: string; scope: 'all' | 'turn'; harness: State['harness'] }) => Promise<{ sessionId: string }>;
   openSession: (sessionId: string) => void;
 };
 
@@ -1236,6 +1270,7 @@ export function ForkDialogOverlay({ subscribe, close, loadState, loadWorkspaces,
   const [state, setState] = useState<State | null>(null);
   const [workspaces, setWorkspaces] = useState<Workspaces>([]);
   const [workspaceId, setWorkspaceId] = useState('');
+  const [sideChat, setSideChat] = useState(false);
   const [scope, setScope] = useState<'all' | 'turn'>('all');
   const [harness, setHarness] = useState<State['harness']>('dsh');
   const [loading, setLoading] = useState(false);
@@ -1247,6 +1282,7 @@ export function ForkDialogOverlay({ subscribe, close, loadState, loadWorkspaces,
     setError('');
     setBusy(false);
     setScope('all');
+    setSideChat(false);
     if (!next) {
       setState(null);
       setWorkspaces([]);
@@ -1300,7 +1336,7 @@ export function ForkDialogOverlay({ subscribe, close, loadState, loadWorkspaces,
   async function submit() {
     if (!req || busy || loading) return;
     const sameWorkspace = !workspaceId || workspaceId === currentWorkspaceId;
-    const unchanged = sameWorkspace && scope === 'all' && harness === currentHarness;
+    const unchanged = !sideChat && sameWorkspace && scope === 'all' && harness === currentHarness;
     if (unchanged && req.fallbackForkAt && currentHarness === 'dsh') {
       const { atSeq, fallbackForkAt } = req;
       close();
@@ -1313,6 +1349,7 @@ export function ForkDialogOverlay({ subscribe, close, loadState, loadWorkspaces,
       const result = await fork({
         sessionId: req.sessionId,
         atSeq: req.atSeq,
+        ...(sideChat ? { sideChat } : {}),
         ...(workspaceId ? { workspaceId } : {}),
         scope,
         harness,
@@ -1334,7 +1371,16 @@ export function ForkDialogOverlay({ subscribe, close, loadState, loadWorkspaces,
         </div>
         <button type="button" className="hp-rewind-close" disabled={busy} aria-label={t('editCancel')} onClick={close}>×</button>
       </div>
-      {workspaces.length > 0 && <div className="hp-dispatch-section">
+      {harnessOptions.some(item => ['codex', 'claude-code'].includes(item.id)) && <label className="hp-dispatch-label">
+        <input type="checkbox" checked={sideChat} disabled={busy || loading} onChange={event => {
+          setSideChat(event.target.checked);
+          if (event.target.checked) {
+            setWorkspaceId(currentWorkspaceId);
+            if (!['codex','claude-code'].includes(harness)) setHarness(harnessOptions.find(item => ['codex','claude-code'].includes(item.id))!.id);
+          }
+        }} /> {t('sideChat')}
+      </label>}
+      {!sideChat && workspaces.length > 0 && <div className="hp-dispatch-section">
         <div className="hp-dispatch-field">
           <span className="hp-dispatch-label">{t('forkDialogWorkspace')}</span>
           <ModalSelect label={t('forkDialogWorkspace')} disabled={busy || loading} value={workspaceId}
@@ -1358,7 +1404,7 @@ export function ForkDialogOverlay({ subscribe, close, loadState, loadWorkspaces,
       <div className="hp-dispatch-section">
         <span className="hp-dispatch-label">{t('forkDialogHarness')}</span>
         <div className="hp-dispatch-harnesses" role="group" aria-label={t('forkDialogHarness')}>
-          {harnessOptions.map(item => <button key={item.id} type="button" className="hp-dispatch-pill" disabled={busy || loading}
+          {harnessOptions.filter(item => !sideChat || ['codex', 'claude-code'].includes(item.id)).map(item => <button key={item.id} type="button" className="hp-dispatch-pill" disabled={busy || loading}
             aria-pressed={harness === item.id} onClick={() => setHarness(item.id)}>
             <span className="hp-set-dot" style={{ background: logos[item.kind]?.color }} aria-hidden />
             <span>{item.label}</span>
@@ -1369,12 +1415,12 @@ export function ForkDialogOverlay({ subscribe, close, loadState, loadWorkspaces,
       {loading && <div className="hp-rewind-hint" role="status"><span className="hp-spinner" style={{ marginRight: 6, verticalAlign: '-2px' }} aria-hidden />{t('forkDialogLoading')}</div>}
       {error && <p className="hp-edit-error" role="alert">{error}</p>}
       <div className="hp-dispatch-foot">
-        <span className="hp-rewind-hint">{t('forkDialogHint')}</span>
+        <span className="hp-rewind-hint">{t(sideChat ? 'sideChatHint' : 'forkDialogHint')}</span>
         <div className="hp-edit-bar">
           <button type="button" disabled={busy} onClick={close}>{t('editCancel')}</button>
           <button type="button" className="hp-edit-send" disabled={busy || loading} onClick={() => void submit()}>
             {busy && <span className="hp-spinner" aria-hidden />}
-            {busy ? t('forkDialogSubmitting') : t('forkDialogSubmit')}
+            {busy ? t('forkDialogSubmitting') : t(sideChat ? 'sideChat' : 'forkDialogSubmit')}
           </button>
         </div>
       </div>
@@ -2463,6 +2509,9 @@ ${nativeContextColors}
 .hp-dispatch-badge{display:inline-flex;align-items:center;padding:1px 7px;border-radius:999px;background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-secondary);font-size:11.5px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
 .hp-dispatch-task{padding:10px 12px;border:1px solid var(--dsw-alias-border-l2);border-radius:10px;background:rgba(127,127,127,.06);max-height:92px;overflow:auto;white-space:pre-wrap;word-break:break-word;color:var(--dsw-alias-label-primary);font-size:13px}
 .hp-dispatch-cwd{margin-top:4px;font-size:11.5px;color:var(--dsw-alias-label-tertiary);font-family:ui-monospace,SFMono-Regular,Menlo,monospace;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.hp-session-tools{gap:9px}.hp-session-tools>*{flex-shrink:0}.hp-session-tools summary{cursor:pointer;padding:6px 0}.hp-session-tools .hp-edit-bar{flex-wrap:wrap}
+.hp-session-tools input,.hp-session-tools select,.hp-session-tools textarea{box-sizing:border-box;max-width:100%;min-width:0;background:var(--dsw-alias-fill-tertiary,transparent);color:inherit;border:1px solid var(--dsw-alias-border-l3);border-radius:8px;padding:8px;font:inherit}
+@media(pointer:coarse){.hp-session-tools button,.hp-session-tools summary,.hp-session-tools select,.hp-session-tools input{min-height:44px}.hp-session-tools textarea,.hp-session-tools input,.hp-session-tools select{font-size:16px}}
 .hp-dispatch-section{display:flex;flex-direction:column;gap:6px}
 .hp-dispatch-label{font-size:12px;font-weight:500;color:var(--dsw-alias-label-secondary)}
 .hp-dispatch-harnesses{display:flex;flex-wrap:wrap;gap:6px}
@@ -3131,6 +3180,257 @@ function rowSessionId(row: Element): string | undefined {
   return undefined;
 }
 
+type LimitState = { at: number; scheduled: boolean } | null;
+type SessionActions = {
+  workflow(input: FlowInput): Promise<Flow[]>;
+  reports(id: string): Promise<Report[]>;
+  review(id: string, action: ReviewAction, task?: string): Promise<Reviewer[]>;
+  handoff(id: string): Promise<[Handoff, State]>;
+  transfer(id: string, harness: string, text: string, seq: number): Promise<void>;
+  notifyOverlap(id: string, warning: Overlap): Promise<null>;
+  overlaps(id: string): Promise<Overlap[]>;
+  parent(id: string): Promise<string | undefined>;
+  limit(id: string, action: 'read' | 'schedule' | 'cancel'): Promise<LimitState>;
+  quote(id: string, text: string): Promise<void>;
+};
+export function SessionTools({ sessionId, workflow, reports, review, handoff, transfer, overlaps, notifyOverlap, parent, limit, quote, t }: Pick<PropsRuntime<'conversation.session.header.actions'>, 'sessionId'> & PropsLocale<'harness'> & SessionActions) {
+  const [open, setOpen] = useState(false);
+  const [origin, setOrigin] = useState<string>();
+  const [resume, setResume] = useState<LimitState>(null);
+  const [text, setText] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [image, setImage] = useState<string>();
+  const [copied, setCopied] = useState(false);
+  const [picking, setPicking] = useState(false);
+  const [flows, setFlows] = useState<Flow[]>([]);
+  const [flowName, setFlowName] = useState('');
+  const [steps, setSteps] = useState('');
+  const [trigger, setTrigger] = useState<Flow['trigger']>('manual');
+  const [time, setTime] = useState('09:00');
+  function changeFlow(action: FlowInput['action'], id?: string) {
+    if (action === 'remove' && !window.confirm(t('flow_confirmRemove'))) return;
+    void act(async () => {
+      const template = action === 'add' ? {
+        name: flowName, trigger, time,
+        steps: steps.split('\n').map(line => line.trim()).filter(Boolean).map(line => ({ text: line.replace(/^\?/, '').trim(), approval: line.startsWith('?') })),
+      } : undefined;
+      const result = await workflow({ sessionId, action, ...(id ? { id } : {}), ...(template ? { template } : {}) });
+      setFlows(result);
+      if (template) { setSteps(''); setFlowName(''); setTrigger('manual'); }
+    });
+  }
+  const [history, setHistory] = useState<Report[]>();
+  const [model, setModel] = useState('');
+  const [peers, setPeers] = useState<Reviewer[]>([]);
+  const [preview, setPreview] = useState<[Handoff, State]>();
+  const key = (row: Report) => row.harness + ' · ' + row.model;
+  const filtered = history?.filter(row => !model || key(row) === model);
+  function status(value: string) {
+    return t(value === 'failed' ? 'reportFailed' : value === 'running' ? 'reportRunning' : value === 'cancelled' ? 'reportStop' : 'reportOK');
+  }
+  function checks(row: Report) {
+    const results = row.checks.map(c => c.name + ' · ' +
+      (c.code === null ? t('reportUnknown') : c.code === 0 ? t('checkPassed') : t('reportFailed') + ' (' + c.code + ')'));
+    return t('testsLabel') + ' · ' + (results.join(', ') || t('reportUnknown'));
+  }
+  function fileLine(f: NonNullable<Report['files']>[number]) {
+    return f.path + ' ' + (f.binary ? '—' : '+' + f.added + ' −' + f.removed);
+  }
+  const [conflicts, setConflicts] = useState<Overlap[]>([]);
+  const [target, setTarget] = useState('');
+  const selected = useRef('');
+  const [source, setSource] = useState('');
+  const excerpt = source.trim() ? '[' + source.trim() + ']\n' + text : text;
+  useEffect(() => {
+    setSource('');
+    setBusy(false); setPicking(false); setPreview(undefined); setPeers([]); setHistory(undefined);
+    setFlows([]); setFlowName(''); setSteps(''); setTrigger('manual');
+    setOpen(false); setText(''); setImage(undefined); setResume(null); setOrigin(undefined); selected.current = '';
+  }, [sessionId]);
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    setPreview(undefined); setTarget(''); setConflicts([]); setModel(''); setPeers([]); setHistory(undefined);
+    void overlaps(sessionId).then(rows => { if (active) setConflicts(rows); }, e => { if (active) setError(String(e)); });
+    void Promise.all([parent(sessionId), limit(sessionId, 'read')]).then(([id, state]) => {
+      if (active) { setOrigin(id); setResume(state); }
+    }, cause => { if (active) setError(String(cause)); });
+    return () => { active = false; };
+  }, [sessionId, open]);
+  async function act(work: () => Promise<void>) {
+    if (busy) return;
+    setError(''); setBusy(true);
+    try { await work(); } catch (cause) { setError(String(cause)); } finally { setBusy(false); }
+  }
+  function insert(id: string) {
+    void act(async () => {
+      await quote(id, excerpt);
+      setSource('');
+      setText(''); setOpen(false);
+    });
+  }
+  return <>
+    <button type="button" aria-expanded={open} className="hp-dispatch-pill"
+      onPointerDown={() => {
+        const selection = window.getSelection();
+        selected.current = selection?.toString() ?? '';
+        if (!selection?.rangeCount || !selected.current.trim()) return;
+        const node = selection.getRangeAt(0).commonAncestorContainer;
+        const el = node instanceof Element ? node : node.parentElement;
+        const turn = el?.closest('[data-chat-turn]')?.getAttribute('data-chat-turn');
+        const tool = el?.closest('[data-tool]')?.getAttribute('data-tool');
+        const file = el?.closest('[data-files-path]')?.getAttribute('data-files-path');
+        const info = [turn && t('reportTurn', { n: turn }), tool, file].filter(Boolean).join(' · ');
+        if (info) selected.current = '[' + info + ']\n' + selected.current;
+      }}
+      onClick={() => {
+        if (selected.current.trim()) { const quote = selected.current; setText(previous => [previous, quote].filter(Boolean).join('\n\n')); setSource(''); }
+        selected.current = ''; setError(''); setOpen(true);
+      }}>{t('toolsMenu')}</button>
+    {open && createPortal(<div className="hp-dispatch-backdrop" style={picking ? {visibility: 'hidden'} : undefined} onKeyDown={e => { if (!busy && e.key === 'Escape') setOpen(false); }}>
+      <div className="hp-dispatch-modal hp-session-tools" style={{ overflowY: 'auto', maxHeight: '85dvh', overflowWrap: 'anywhere' }} role="dialog" aria-modal="true" aria-label={t('toolsMenu')}>
+        <div className="hp-dispatch-head"><strong>{t('toolsMenu')}</strong>
+          <button type="button" className="hp-rewind-close" aria-label={t('editCancel')} disabled={busy} onClick={() => setOpen(false)}>×</button></div>
+        {resume && <div className="hp-dispatch-section">
+          <span>{t('resetTime')} · <time style={{whiteSpace: 'nowrap'}}>{new Date(resume.at).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short', hour12: false })}</time></span>
+          <button type="button" className="hp-dispatch-pill" disabled={busy} onClick={() => void act(async () => {
+            setResume(await limit(sessionId, resume.scheduled ? 'cancel' : 'schedule'));
+          })}>{t(resume.scheduled ? 'cancelResume' : 'resumeOnce')}</button>
+        </div>}
+        <input value={source} aria-label={t('excerptSource')} placeholder={t('excerptSource')} onChange={e => setSource(e.target.value)} />
+        <textarea autoFocus rows={3} value={text} style={{ width: '100%', boxSizing: 'border-box', fontSize: 16, color: 'inherit', background: 'transparent' }}
+          aria-label={t('quoteSelection')} placeholder={t('quoteHint')} onChange={e => setText(e.target.value)} />
+        <div className="hp-edit-bar">
+          <button type="button" disabled={busy} onClick={() => void act(async () => {
+            setPicking(true);
+            try {
+              const item = await pickElement();
+              if (item) {
+                setText(previous => [previous, item.text].filter(Boolean).join('\n'));
+                setImage(item.image); setCopied(false);
+                if (item.restricted) setError(t('restrictedPage'));
+              }
+            } finally { setPicking(false); }
+          })}>{t('pickElement')}</button>
+          <button type="button" disabled={busy || !text.trim()} onClick={() => insert(sessionId)}>{t('quoteSelection')}</button>
+          {origin && <button type="button" disabled={busy || !text.trim()} onClick={() => insert(origin)}>{t('quoteParent')}</button>}
+        </div>
+        {image && <button type="button" onClick={() => void act(async () => {
+          const blob = await (await fetch(image)).blob();
+          await navigator.clipboard.write([new ClipboardItem({ [blob.type]: blob })]);
+          setCopied(true);
+        })}><img alt="" src={image} style={{ maxWidth: '100%', maxHeight: 160 }} />{t(copied ? 'clipCopied' : 'copyClip')}</button>}
+        {conflicts.map((conflict, index) => <div className="hp-dispatch-section" key={index}>
+          <strong>{t('overlap')}</strong>{conflict.tasks} · {conflict.paths.join(', ')}
+          <button type="button" className="hp-dispatch-pill" disabled={busy} onClick={() => void act(async () => {
+            await quote(sessionId, t('overlap') + ' · ' + conflict.tasks + '\n' + conflict.paths.join('\n'));
+            setOpen(false);
+          })}>{t('notifyTeam')}</button>
+          {conflict.owner && <button type="button" className="hp-dispatch-pill" disabled={busy} onClick={() => void act(async () => {
+            await notifyOverlap(sessionId, conflict);
+            setConflicts(rows => rows.filter(row => row !== conflict));
+          })}>{t('notifyOwner', { name: conflict.owner })}</button>}
+        </div>)}
+        {!origin && <div className="hp-dispatch-section">
+          {!preview ? <button type="button" className="hp-dispatch-pill" disabled={busy} onClick={() => void act(async () => {
+            const data = await handoff(sessionId);
+            setPreview(data); if (!text) setText(data[0].text);
+          })}>{t('transfer')}</button> : <>
+            <span className="hp-rewind-hint">{t('transferHint')}</span>
+            <div className="hp-edit-bar">
+              <button type="button" onClick={() => setText(preview[0].text)}>{t('forkDialogScopeAll')}</button>
+              <button type="button" onClick={() => setText(t('taskTemplate') + text)}>{t('summary')}</button>
+              <button type="button" onClick={() => setText(preview[0].last)}>{t('forkDialogScopeTurn')}</button>
+            </div>
+            <div className="hp-dispatch-harnesses">{(preview[1].availableHarnesses ?? []).filter(id => id !== 'dsh' && id !== preview[1].harness).map(id =>
+              <button key={id} type="button" className="hp-dispatch-pill" aria-pressed={target === id} onClick={() => setTarget(id)}>{id}</button>)}</div>
+            {excerpt.length > 100000 && <span role="alert">{t('tooLong', { n: excerpt.length, max: 100000 })}</span>}
+            <button type="button" className="hp-edit-send" disabled={busy || !target || !text.trim() || excerpt.length > 100000} onClick={() => void act(async () => {
+              await transfer(sessionId, target, excerpt, preview[0].seq); setSource(''); setOpen(false); setText('');
+            })}>{t('transferNow')}</button>
+          </>}
+        </div>}
+        {!origin && <details className="hp-dispatch-section" onToggle={e => {
+          if (e.currentTarget.open) void act(async () => setPeers(await review(sessionId, 'read')));
+        }}>
+          <summary>{t('reviewTitle')}</summary>
+          <p className="hp-rewind-hint">{t('reviewHint')}</p>
+          <div className="hp-edit-bar">
+            <button type="button" disabled={busy || !text.trim() || excerpt.length > 12000 || peers.some(p => p.status === 'running')} onClick={() => void act(async () => setPeers(await review(sessionId, 'start', excerpt)))}>{t('reviewStart')}</button>
+            <button type="button" disabled={busy} onClick={() => void act(async () => setPeers(await review(sessionId, 'read')))}>{t('reviewRefresh')}</button>
+          </div>
+          {excerpt.length > 12000 && <span role="alert">{t('tooLong', { n: excerpt.length, max: 12000 })}</span>}
+          {peers.map(p => <details key={p.id}><summary>{p.name} · {status(p.status)}</summary>
+            <p style={{ whiteSpace: 'pre-wrap' }}>{p.answer}</p>
+            <button type="button" disabled={!p.answer} onClick={() => setText(p.answer)}>{t('quoteSelection')}</button>
+          </details>)}
+          {peers.length === 2 && <button type="button" className="hp-dispatch-pill" disabled={busy || peers.some(p => p.status !== 'completed')} onClick={() => void act(async () => setPeers(await review(sessionId, 'summarize')))}>{t('reviewSum')}</button>}
+        </details>}
+        <details className="hp-dispatch-section" onToggle={e => {
+          if (e.currentTarget.open) void act(async () => setHistory(await reports(sessionId)));
+        }}>
+          <summary>{t('reportTitle')}</summary>
+          {!history?.length ? <p>{t('reportNone')}</p> : <>
+            <select value={model} aria-label={t('allModels')} onChange={e => setModel(e.target.value)}>
+              <option value="">{t('allModels')}</option>
+              {[...new Set(history.map(key))].map(id => <option key={id}>{id}</option>)}
+            </select>
+            <span> · {filtered?.some(r => r.tokens != null) ? filtered.reduce((n, r) => n + (r.tokens ?? 0), 0).toLocaleString() : '—'} tokens</span>
+            {filtered?.slice().reverse().map((row, i) => <details key={row.started} open={i === 0}>
+              <summary>{t('reportTurn', { n: row.turn })} · {key(row)} · {row.thinking ?? '—'}</summary>
+              {new Date(row.started).toLocaleString()} · {status(row.status)} · {Math.round((row.ended - row.started) / 1000)}s · {row.tokens ?? '—'} tokens · {t('cacheHits')} {row.cached ?? '—'}
+              <p>{checks(row)}</p>
+              <div>{t('reportFiles')} · {row.files?.length ?? t('reportUnknown')}</div>
+              {row.files?.map(f => <div key={f.path}>{fileLine(f)}</div>)}
+              <button type="button" className="hp-dispatch-pill" disabled={busy} onClick={() => void act(async () => {
+                const report = [t('reportTurn', { n: row.turn }) + ' · ' + key(row) + ' · ' + status(row.status),
+                  checks(row), t('reportFiles') + ' · ' + (row.files?.length ?? t('reportUnknown')), ...(row.files ?? []).map(fileLine)];
+                await quote(sessionId, report.join('\n'));
+                setOpen(false);
+              })}>{t('quoteReport')}</button>
+            </details>)}
+          </>}
+        </details>
+        {!origin && <details className="hp-tools-flow" onToggle={e => { if (e.currentTarget.open) changeFlow('list'); }}>
+          <summary>{t('flow_flows')}</summary>
+          <p className="hp-rewind-hint">{t('flow_flowWarning')}</p>
+          <div className="hp-dispatch-section">
+            <input placeholder={t('flow_flowName')} aria-label={t('flow_flowName')} value={flowName} onChange={e => setFlowName(e.target.value)} />
+            <textarea rows={3} value={steps} placeholder={t('flow_flowSteps')} aria-label={t('flow_flowSteps')} onChange={e => setSteps(e.target.value)} />
+            <select aria-label={t('flow_flows')} value={trigger} onChange={e => setTrigger(e.target.value as Flow['trigger'])}>
+              {(['manual','daily','completed','testFailed'] as const).map(item => <option key={item} value={item}>{t(`flow_${item}`)}</option>)}
+            </select>
+            {trigger === 'daily' && <input type="time" value={time} onChange={e => setTime(e.target.value)} aria-label={t('flow_daily')} />}
+            <div className="hp-edit-bar">
+              <button type="button" disabled={busy || !steps.trim() || !flowName.trim()} onClick={() => changeFlow('add')}>{t('flow_flowSave')}</button>
+              <button type="button" disabled={busy} onClick={() => changeFlow('list')}>{t('flow_flowRefresh')}</button>
+            </div>
+            {flows.map(row => <div key={row.id}>
+              <strong>{row.name}</strong> · {t(`flow_${row.trigger}`)} {row.trigger === 'daily' ? row.time : ''} · {t(`flow_${row.status}`)}
+              <p>{row.step + 1}/{row.steps.length} · {row.steps[row.step]?.text}</p>
+              {row.error && <div role="alert">{row.error}</div>}
+              <div className="hp-edit-bar">
+                <button type="button" disabled={busy || !!steps.trim() || !!flowName.trim()} onClick={() => {
+                  setFlowName(row.name);
+                  setSteps(row.steps.map(step => (step.approval ? '?' : '') + step.text).join('\n'));
+                  setTrigger('manual');
+                }}>{t('reuseSteps')}</button>
+                {(['ready','done'] as string[]).includes(row.status) && <button disabled={busy} onClick={() => changeFlow('run', row.id)}>{t('flow_run')}</button>}
+                {row.status === 'approval' && <button disabled={busy} onClick={() => changeFlow('approve', row.id)}>{t('flow_approve')}</button>}
+                {row.status === 'failed' && <button disabled={busy} onClick={() => changeFlow('resume', row.id)}>{t('flow_retryStep')}</button>}
+                <button disabled={busy} onClick={() => changeFlow(row.status === 'paused' ? 'resume' : 'pause', row.id)}>{t(row.status === 'paused' ? 'flow_resume' : 'flow_pause')}</button>
+                {row.status !== 'running' && <button disabled={busy} onClick={() => changeFlow('remove', row.id)}>{t('flow_removeFlow')}</button>}
+              </div>
+            </div>)}
+          </div>
+        </details>}
+        {error && <div role="alert" className="hp-edit-error">{error}</div>}
+      </div>
+    </div>, document.body)}
+  </>;
+}
+
 function WorkingDirectoryAction({ sessionId, useSessions, loadDirectory, t }: Pick<PropsRuntime<'conversation.session.header.actions'>, 'sessionId' | 'useSessions'> & PropsLocale<'harness'> & {
   loadDirectory: (id: string) => Promise<string | undefined>;
 }) {
@@ -3257,6 +3557,38 @@ export async function apply(ctx: Context): Promise<void> {
       for (const turn of state.supersededTurns) hiddenTurns.add(turn);
       hiddenStyle.textContent = [...hiddenTurns].map(turn => `[data-chat-flow] > [data-chat-turn="${turn}"],[data-chat-flow] > [data-slot="conversation.chat.flow"] > [data-chat-turn="${turn}"]{display:none!important}`).join('\n');
     }
+    scope.effect(() => scope.slots.inject('conversation.session.header.actions', () => scope.slots.register({
+      name: 'conversation.session.header.actions', id: 'harness-session-tools', locale: 'harness',
+      inject: (): SessionActions => ({
+        workflow: input => value(scope.remote.harness.workflow(input)),
+        reports: sessionId => value(scope.remote.harness.reports({ sessionId })),
+        review: (sessionId, action, task) => value(scope.remote.harness.peerReview({sessionId, action, ...(task ? { task } : {})})),
+        notifyOverlap: (sessionId, warning) => value(scope.remote.harness.notifyOverlap({sessionId, warning})),
+        overlaps: sessionId => value(scope.remote.harness.overlaps({ sessionId })),
+        handoff: sessionId => Promise.all([value(scope.remote.harness.handoff({ sessionId })), value(scope.remote.harness.state({ sessionId }))]),
+        transfer: async (sessionId, harness, text, seq) => {
+          const next = await value(scope.remote.harness.select({ sessionId, harness, handoff: { text, seq } }));
+          (ctx.get('commandUi') as { directory?: { resetSession?: (id: string) => void } } | undefined)?.directory?.resetSession?.(sessionId);
+          paintEditedTurns(sessionId, next);
+          for (const listener of listeners) listener();
+        },
+        parent: async id => (await value(scope.remote.harness.harnesses({ sessionIds: [id] })))[id]?.sideParent,
+        limit: (sessionId, action) => value(scope.remote.harness.continuation({sessionId, action})),
+        quote: async (id, text) => {
+          const target = id as SessionId;
+          const workspace = ctx.get('uiWorkspace') as UiWorkspace;
+          const conversation = scope.get('conversation');
+          if (!conversation || !workspace) throw new Error('当前窗口不支持插入引用');
+          workspace.openSession(target);
+          for (let attempt = 0; attempt < 40; attempt++) {
+            await new Promise(resolve => setTimeout(resolve, 50));
+            const binding = scope.sessions.binding(target);
+            if (binding && conversation.input.for(binding.ctx).insertQuote(text)) return;
+          }
+          throw new Error('无法插入引用，请检查目标草稿');
+        },
+      }),
+    }, props => <SessionTools key={props.sessionId} {...props} />)), 'harness: session tools');
     // The host's per-session model directory is the one shared, durable view of "which provider this session is on":
     // both the /model popup and the composer seat write it, so the quota chip follows a switch without waiting a poll.
     // Handles are cached per session so React keeps one subscription across renders; a missing service (older host)
@@ -3566,6 +3898,7 @@ export async function apply(ctx: Context): Promise<void> {
     };
     scope.effect(() => scope.slots.inject('shell.overlay', () => scope.slots.register({ name: 'shell.overlay', id: 'harness-agents', locale: 'harness',
       inject: (): AgentBoardInjected => ({
+        loadTeam: sessionId => value(scope.remote.harness.boardMembers({ sessionId })),
         loadCompletions: sessionIds => retryTransient(() => scope.remote.harness.completions({ sessionIds })),
         openSession: sessionId => { (ctx.get('uiWorkspace') as UiWorkspace | undefined)?.openSession(sessionId); },
         pinSession: sessionId => workspace().pinSession(sessionId),

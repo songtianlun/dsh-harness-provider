@@ -56,26 +56,47 @@ export async function worktreeContent(worktree: Worktree): Promise<string> {
   return git(worktree.path, ['rev-parse', `${await snapshot(worktree.path)}^{tree}`]);
 }
 
+/** Compare the exact reviewed tree against dispatch, even if the child committed its changes. */
+export async function reviewWorktree(worktree: Worktree, tree: string) {
+  const args = ['diff', '--no-ext-diff', '--no-textconv', '--no-color'];
+  const [stat, patch] = await Promise.all([
+    git(worktree.repo, [...args, '--stat', '--stat-count=30', worktree.base, tree, '--']),
+    bytes(worktree.repo, [...args, worktree.base, tree, '--']),
+  ]);
+  const ours = await snapshot(worktree.repo);
+  const theirs = await git(worktree.repo, ['commit-tree', tree, '-p', worktree.base, '-m', 'DSH review']);
+  // Keep review and feedback available even on older Git versions without --merge-base.
+  const plan = await mergePlan(worktree, ours, theirs).catch(() => undefined);
+  return { conflicts: plan?.conflicts, stat, diff: patch.subarray(0, 200000).toString(), truncated: patch.length > 200000 };
+}
+
 /** Whether the worktree's content differs from its base, including commits the session made. */
 export async function worktreeChanged(worktree: Worktree): Promise<boolean> {
   const [now, base] = await Promise.all([snapshot(worktree.path), git(worktree.repo, ['rev-parse', `${worktree.base}^{tree}`])]);
   return await git(worktree.path, ['rev-parse', `${now}^{tree}`]) !== base;
 }
 
-/**
- * Applies the worktree's changes to the repository's working tree as uncommitted edits, merged three-way against
- * the user's own changes since the worktree was made. Returns the conflicting paths; on conflict nothing is applied.
- */
-export async function mergeWorktree(worktree: Worktree): Promise<string[]> {
-  const [theirs, ours] = [await snapshot(worktree.path), await snapshot(worktree.repo)];
+async function mergePlan(worktree: Worktree, ours: string, theirs: string) {
   let output: string;
   try { output = await git(worktree.repo, ['merge-tree', '--write-tree', '--name-only', '--no-messages', `--merge-base=${worktree.base}`, ours, theirs]); }
   catch (error) {
     const failure = error as { code?: number; stdout?: string };
     if (failure.code !== 1 || failure.stdout === undefined) throw error;
-    return failure.stdout.trim().split('\n').slice(1).filter(Boolean);
+    return { conflicts: failure.stdout.trim().split('\n').slice(1).filter(Boolean), merged: '' };
   }
-  const merged = output.split('\n')[0]!;
+  return { merged: output.split('\n')[0]!, conflicts: [] };
+}
+
+/**
+ * Applies the worktree's changes to the repository's working tree as uncommitted edits, merged three-way against
+ * the user's own changes since the worktree was made. Returns the conflicting paths; on conflict nothing is applied.
+ */
+export async function mergeWorktree(worktree: Worktree, expectedTree?: string): Promise<string[]> {
+  const [theirs, ours] = [await snapshot(worktree.path), await snapshot(worktree.repo)];
+  // Only the reviewed side must be unchanged; the user's own edits since are merged three-way like any others.
+  if (expectedTree && await git(worktree.repo, ['rev-parse', theirs + '^{tree}']) !== expectedTree) throw new Error('队友目录已变化，请重新审阅');
+  const { conflicts, merged } = await mergePlan(worktree, ours, theirs);
+  if (conflicts.length) return conflicts;
   const temp = await mkdtemp(join(tmpdir(), 'dsh-worktree-'));
   try {
     const patch = join(temp, 'changes.patch'), diff = await bytes(worktree.repo, ['diff', '--binary', ours, merged]);

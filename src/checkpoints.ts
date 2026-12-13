@@ -70,6 +70,11 @@ export async function checkpoint(cwd: string, retain?: string): Promise<Checkpoi
   } finally { await rm(temp, { recursive: true, force: true }); }
 }
 
+export async function checkpointChanges(before: Checkpoint, after: Checkpoint) {
+  if (before.repo !== after.repo) return null;
+  return computeStats(await snapshotStore(before.repo), before.commit, after.commit);
+}
+
 async function computeStats(store: string, from: string, to: string): Promise<RestoreFileStat[]> {
   const [statusRaw, numstatRaw] = await Promise.all([
     git(store, ['diff', '--no-renames', '--name-status', '-z', from, to], {}, true),

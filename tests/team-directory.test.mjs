@@ -158,3 +158,17 @@ void applied.then(() => window.renderTeam('session', '/Users/me/项目/很长的
     await expect(directory).toHaveCount(0);
   } finally { await browser.close(); }
 });
+
+test('范围冲突通知只发送仍有效的提醒，目标取自任务归属', async () => {
+  const sent = [];
+  let current = [{ owner: 'writer', tasks: 'a ↔ b', paths: ['src'] }];
+  const service = { overlaps: async () => current, team: async (...args) => { sent.push(args); } };
+  const request = { sessionId: 's', warning: current[0] };
+  const send = () => HarnessService.prototype.notifyOverlap.call(service, request);
+  await send();
+  assert.equal(sent[0][1].arguments.agent, 'writer');
+  assert.match(sent[0][1].arguments.message, /src/);
+  current = [];
+  await assert.rejects(send, /已变化/);
+  assert.equal(sent.length, 1);
+});

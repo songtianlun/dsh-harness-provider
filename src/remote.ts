@@ -32,7 +32,31 @@ export const stateSchema = z.object({
   /** Turns replaced by a later edit; kept in the event log but hidden from the chat. */
   supersededTurns: z.array(z.number().int()),
 });
-export const selectRequest = address.extend({ harness: selection });
+export const selectRequest = address.extend({ harness: selection, handoff: z.object({ text: z.string().trim().min(1).max(100000), seq: z.number().int() }).strict().optional() });
+export const flowTemplate = z.object({
+  name: z.string().trim().min(1).max(100),
+  trigger: z.enum(['manual', 'daily', 'completed', 'testFailed']).default('manual'),
+  time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).default('09:00'),
+  steps: z.array(z.object({ text: z.string().trim().min(1).max(12000), approval: z.boolean().default(false) }).strict()).min(1).max(16),
+}).strict();
+export const flowRow = flowTemplate.extend({
+  id: z.string(), sessionId: z.string(), harness: z.string(), step: z.number().int().nonnegative(),
+  status: z.enum(['ready','queued','running','approval','failed','done','paused']),
+  rpc: z.string().optional(), next: z.number().optional(), error: z.string().optional(),
+});
+export const flowAction = z.enum(['list','add','run','approve','resume','pause','remove']);
+export const workflowRequest = address.extend({ action: flowAction, id: z.string().optional(), template: flowTemplate.optional() });
+export const reportSchema = z.object({
+  turn: z.number(), harness: z.string(), model: z.string(), thinking: z.string().nullable(),
+  started: z.number(), ended: z.number(), status: z.enum(['failed','succeeded','cancelled']),
+  tokens: z.number().nullable(), cached: z.number().nullable(),
+  checks: z.array(z.object({ name: z.string(), code: z.number().nullable() })),
+  files: z.array(z.object({ path: z.string(), added: z.number(), removed: z.number(), binary: z.boolean() })).nullable(),
+});
+export const reviewRequest = address.extend({ action: z.enum(['start', 'read', 'summarize']), task: z.string().trim().max(12000).optional() });
+export const reviewerSchema = z.object({ id: z.string(), name: z.string(), status: z.string(), answer: z.string() });
+export const handoffSchema = z.object({ text: z.string(), last: z.string(), seq: z.number().int() });
+export const overlapSchema = z.array(z.object({ owner: z.string(), tasks: z.string(), paths: z.array(z.string()) }));
 export const modelRequest = address.extend({ model: z.string().min(1) });
 export const dispatchModelsRequest = z.object({ harness: z.union([z.literal('dsh'), externalHarness]) }).strict();
 export const modelsRequest = address;
@@ -79,7 +103,7 @@ export const quotaSchema = z.discriminatedUnion('kind', [
 export const harnessesRequest = z.object({ sessionIds: z.array(z.string().min(1)).max(1000) }).strict();
 /** Agent card: each Session's last own task end (null: none yet), read on the computer so a slow link pays one round trip. */
 export const completionsSchema = z.record(z.string(), z.number().finite().nonnegative().nullable());
-export const harnessesSchema = z.record(z.string(), z.object({ harness: selection, delegated: z.boolean(), running: z.boolean(), cwd: z.string().optional() }));
+export const harnessesSchema = z.record(z.string(), z.object({ harness: selection, review: z.string().optional(), overlap: z.boolean().optional(), sideParent: z.string().optional(), delegated: z.boolean(), running: z.boolean(), cwd: z.string().optional() }));
 /** A model / thinking picked for one dispatched teammate; omitted fields follow the dispatch setting. */
 export const modelPick = z.object({ model: z.string().min(1).max(200).optional(), thinking: z.string().min(1).max(100).optional() }).strict();
 /** The Host's registered projects a session can link; `current` marks the one holding the session. */
@@ -127,12 +151,15 @@ export const rewindPreviewSchema = z.object({
 });
 export const forkScopeSchema = z.enum(['all', 'turn']);
 export const forkRequest = address.extend({
+  sideChat: z.boolean().optional(),
   atSeq: z.number().int().nonnegative().optional(),
   workspaceId: z.string().min(1).optional(),
   scope: forkScopeSchema.optional(),
   harness: selection.optional(),
 });
 export const forkResultSchema = z.object({ sessionId: z.string() });
+export const continuationRequest = address.extend({ action: z.enum(['read', 'schedule', 'cancel']) });
+export const continuationState = z.object({ at: z.number(), scheduled: z.boolean() }).nullable();
 export const recoveryRequest = address.extend({ action: z.enum(['check', 'unlock']) });
 export const recoverySchema = stateSchema.extend({ detail: z.string() });
 export const secretAnswerRequest = address.extend({ id: z.string().min(1), answers: z.record(z.string(), z.array(z.string().min(1).max(64_000))), cancelled: z.boolean().optional() });
@@ -184,6 +211,7 @@ export const updateSettingsRequest = z.object({
 }).strict();
 const codec = (schema: z.ZodType) => ({ mode: 'strict' as const, typeSymbol: 'dsh-harness-provider#Contract', create: () => schema });
 export const descriptors: InvocationDescriptor[] = [
+  ['continuation', continuationRequest, continuationState],
   ['recover', recoveryRequest, recoverySchema], ['rollback', address, stateSchema], ['edit', editRequest, stateSchema],
   ['previewRewind', rewindRequest, rewindPreviewSchema], ['rewindDiff', rewindDiffRequest, rewindDiffSchema], ['confirmRewind', confirmRewindRequest, stateSchema],
   ['secretStatus', address, secretStatusSchema], ['answerSecret', secretAnswerRequest, z.object({ accepted: z.boolean() })],
@@ -193,6 +221,11 @@ export const descriptors: InvocationDescriptor[] = [
   ['selectThinking', thinkingRequest, stateSchema], ['selectPermission', permissionRequest, stateSchema], ['selectConfig', configRequest, stateSchema], ['linkProjects', linkRequest, stateSchema], ['directories', directoriesRequest, directoriesSchema],
   ['usage', address, usageSchema], ['harnesses', harnessesRequest, harnessesSchema], ['completions', harnessesRequest, completionsSchema], ['quota', quotaRequest, quotaSchema],
   ['workspaces', address, workspacesSchema], ['fork', forkRequest, forkResultSchema],
+  ['workflow', workflowRequest, z.array(flowRow)],
+  ['reports', address, z.array(reportSchema)], ['peerReview', reviewRequest, z.array(reviewerSchema)],
+  ['handoff', address, handoffSchema], ['overlaps', address, overlapSchema],
+  ['notifyOverlap', address.extend({ warning: overlapSchema.element }), z.null()],
+  ['boardMembers', address, subagentsSchema],
   ['subagents', address, subagentsSchema], ['plugins', address, pluginsSchema], ['viewing', address, z.null()],
   ['subagentCleanup', address, subagentCleanupSchema], ['removeSubagents', removeSubagentsRequest, subagentCleanupSchema],
   ['readSettings', z.object({}).strict(), settingsViewSchema], ['updateSettings', updateSettingsRequest, settingsViewSchema],

@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, writeFile, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
+import { flowRow, reportSchema } from './remote.js';
 import {
   EXTERNAL_HARNESS_ID_PATTERN, HARNESS_SELECTION_PATTERN, type BuiltinExternalHarness, type HarnessModelRef, type HarnessThinkingOptionId,
   nativeSessionRefSchema, harnessModelRefSchema, harnessThinkingOptionIdSchema, harnessPermissionModeIdSchema,
@@ -18,7 +19,7 @@ const checkpointSchema = z.object({ repo: z.string().min(1), commit: z.string().
 const usageSchema = z.object({ contextUsedTokens: z.number().optional(), contextWindowTokens: z.number().optional(), totalTokens: z.number().optional(),
   inputTokens: z.number().optional(), cachedInputTokens: z.number().optional(), cacheWriteInputTokens: z.number().optional(), outputTokens: z.number().optional() });
 const turnEntrySchema = z.object({ turn: z.number().int(), key: z.string(), checkpoint: z.object({ before: checkpointSchema, after: checkpointSchema }).strict().optional() });
-const carrySchema = z.object({ throughSeq: z.number().int().nonnegative(), fromSeq: z.number().int().nonnegative().optional(), reason: z.enum(['branch', 'switch']).optional() }).strict();
+const carrySchema = z.object({ handoff: z.string().max(100000).optional(), handoffThrough: z.number().int().nonnegative().optional(), throughSeq: z.number().int().nonnegative(), fromSeq: z.number().int().nonnegative().optional(), reason: z.enum(['branch', 'switch']).optional() }).strict();
 const stashedHarnessSchema = z.object({
   harness: harnessChoice,
   anchorSeq: z.number().int(),
@@ -169,6 +170,25 @@ export class Bindings {
   async writeRemoved(ids: readonly string[]): Promise<void> {
     await this.save(join(this.root, 'removed-subagents.json'), [...ids]);
   }
+  async workflows() {
+    try { return z.array(flowRow).parse(JSON.parse(await readFile(join(this.root, 'workflows.json'), 'utf8'))); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []; throw error; }
+  }
+  async saveWorkflows(rows: z.infer<typeof flowRow>[]) { await this.save(join(this.root, 'workflows.json'), rows); }
+
+  async reports(id: string) {
+    try { return z.array(reportSchema).parse(JSON.parse(await readFile(this.path(id) + '.reports', 'utf8'))); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []; throw error; }
+  }
+
+  async record(id: string, report: z.infer<typeof reportSchema>) {
+    await this.serial('report:' + id, async () => {
+      const history = await this.reports(id);
+      history.push(reportSchema.parse(report));
+      await this.save(this.path(id) + '.reports', history.slice(-200));
+    });
+  }
+
   private async save(path: string, data: unknown): Promise<void> {
     await mkdir(this.root, { recursive: true, mode: 0o700 });
     const temp = `${path}.${randomUUID()}.tmp`;

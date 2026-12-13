@@ -21,7 +21,7 @@ import { TEAM_HINT, TEAMMATE_REQUEST_PREFIX, teamEnabled } from './team.js';
 import { branchTranscript } from './branch-context.js';
 import { workingDirectory } from './working-directory.js';
 import { BackgroundJobs } from './background-jobs.js';
-import { checkpoint, repository, type Checkpoint } from './checkpoints.js';
+import { checkpointChanges, checkpoint, repository, type Checkpoint } from './checkpoints.js';
 
 export function unwrap<T>(result: HarnessResult<T>): T {
   if (!result.ok) throw new Error(result.error.message);
@@ -100,7 +100,26 @@ async function take(live: Live): Promise<HarnessOutput | undefined> {
 const APPROVAL_ACTIONS: Record<string, string> = { read: '读取文件', edit: '修改文件', delete: '删除文件', move: '移动文件', search: '搜索文件',
   execute: '运行命令', fetch: '访问网络', switch_mode: '切换权限模式' };
 
+export function testEvidence(item: import('./contracts.js').HostItem) {
+  if (item.type !== 'commandExecution' || /[|;&$<>\n`]/.test(item.command)) return;
+  const name = item.command.trim().match(/^(?:(?:npm|pnpm|yarn|bun) (?:run )?(?:test|check)|node --test|pytest|vitest|go test|cargo test)(?=\s|$)/)?.[0];
+  if (name) return { name, code: item.exitCode ?? null };
+}
+
+export function limitReset(message: string, windows: readonly { usedPercent: number; resetsAt: string | null }[], now: number) {
+  if (!/(usage limit reached|hit your (?:usage )?limit|usage_limit_reached|exceeded your (?:usage )?quota|额度已耗尽|已达到使用上限)/i.test(message)) return;
+  const resets = windows.filter(w => w.usedPercent >= 100).map(w => Date.parse(w.resetsAt ?? ''));
+  const at = Math.max(...resets);
+  if (at > now && at - now < 2147483000) return at;
+}
+
 export class DshRunner {
+  readonly limits = new Map<string, { message: string; harness: string; timer?: NodeJS.Timeout; at?: number }>();
+  cancelLimit(id: string) {
+    clearTimeout(this.limits.get(id)?.timer);
+    this.limits.delete(id);
+  }
+
   readonly live = new Map<string, Live>();
   /** Worktree sessions whose checkout is being merged or removed; a new turn there would write past the merge. */
   /** Checkouts being merged or removed: no turn starts in one, whoever's session it is. */
@@ -217,7 +236,25 @@ export class DshRunner {
     }
   }
 
+  /** Requests whose turn failed before their message reached the session log, by session; so callers waiting on one can stop. */
+  readonly unsent = new Map<string, Array<{ turn: number; rpc: string }>>();
+
   async run(payload: { agent: Agent; messages: UserMessage[]; turn: number; step: number; signal: AbortSignal }, binding: Binding): Promise<void> {
+    try { await this.start(payload, binding); }
+    catch (error) {
+      // Bookkeeping only: the turn's own error is what the host must see.
+      try {
+        const logged = new Set(payload.agent.session.snapshotEvents().flatMap(event => event.type === 'user/message' ? [event.data.id] : []));
+        const lost = payload.messages.flatMap(message => !logged.has(message.id) && message.source?.kind === 'user' && 'rpcId' in message.source && message.source.rpcId
+          ? [{ turn: payload.turn, rpc: message.source.rpcId }] : []);
+        if (lost.length) this.unsent.set(payload.agent.id, [...this.unsent.get(payload.agent.id) ?? [], ...lost].slice(-20));
+      } catch { /* a session without a readable log records nothing */ }
+      throw error;
+    }
+  }
+
+  private async start(payload: { agent: Agent; messages: UserMessage[]; turn: number; step: number; signal: AbortSignal }, binding: Binding): Promise<void> {
+    this.cancelLimit(binding.sessionId);
     if (binding.managedBy && this.managed.get(binding.sessionId)?.owner !== binding.managedBy) throw new Error('工单管理接口尚未恢复，受控会话暂停执行');
     const directory = workingDirectory(payload.agent);
     const cwd = !binding.delegation?.worktree && directory ? directory.get(payload.agent.session) : binding.cwd;
@@ -296,7 +333,7 @@ export class DshRunner {
       const hints = { ...(managed ? { ...managed, instructions: managed.instructions + carried + linkedNote }
         : discussion ? { discussion, instructions: binding.delegation!.requestHash.startsWith(TEAMMATE_REQUEST_PREFIX)
           ? '当前是只读会话。只分析和提出建议；不能修改文件、执行有副作用的操作或创建子会话。需要授权的操作会请用户逐条批准，被拒绝时换用其他方式继续。'
-          : '当前是只读会话。只分析和提出建议；不能修改文件、执行有副作用的操作、创建子会话或请求用户授权。' }
+          : '当前是只读会话。只分析和提出建议；不能修改文件、执行有副作用的操作、创建子会话或请求用户授权。' + carried }
         : delegation ? { environment: { ...process.env, ...access }, instructions: delegationInstructions(this.discussionHarnesses?.()) + carried + linkedNote }
         : carried || linkedNote ? { instructions: carried + linkedNote } : {}),
         ...(linked.length ? { additionalDirectories: linked.map(workspace => workspace.path) } : {}),
@@ -358,6 +395,8 @@ export class DshRunner {
       model: current.modelLabel ?? (binding.model ?? current.session.initialState.effectiveModel ? modelValue((binding.model ?? current.session.initialState.effectiveModel)!) : 'unreported'),
     }));
     const usageBefore = current.usage;
+    const started = Date.now();
+    const checks: Array<{ name: string; code: number | null }> = [];
     let before: Checkpoint | undefined;
     const checkpointId = randomUUID();
     let submitted = false;
@@ -428,12 +467,18 @@ export class DshRunner {
             break;
           case 'item.started': output.start(event.item); break;
           case 'item.updated': output.update(event.itemId, event.update); break;
-          case 'item.completed': await output.complete(event.snapshot); break;
+          case 'item.completed': {
+            const check = testEvidence(event.snapshot.item);
+            if (check) checks.push(check);
+            await output.complete(event.snapshot);
+            break;
+          }
           case 'turn.completed': {
             current.turnId = undefined;
             await current.steering;
             if (current.steerError) throw new Error('插入请求的结果未确认，已暂停会话；请核对原生记录后恢复');
-            await output.finish(usageDelta(usageBefore, current.usage));
+            const delta = usageDelta(usageBefore, current.usage);
+            await output.finish(delta);
             await this.ctx.sessions.flush(agent.session);
             const uncertain = event.outcome.status === 'failed' && ['processExited', 'protocolError', 'internalError'].includes(event.outcome.error.code);
             if (current.usage) binding.usage = Object.fromEntries(USAGE_KEYS.flatMap(key => current.usage![key] !== undefined ? [[key, current.usage![key]]] : []));
@@ -447,7 +492,18 @@ export class DshRunner {
             if (!uncertain) { delete binding.pending; delete binding.pendingNative; delete binding.pendingCheckpoint; }
             await this.saveBinding(binding);
             completed = true;
-            if (event.outcome.status === 'failed') throw new Error(event.outcome.error.message);
+            const files = before && after ? await checkpointChanges(before, after).catch(() => null) : null;
+            await this.bindings.record(agent.id, {
+              turn, harness: binding.harness, model: current.modelLabel ?? binding.model?.id ?? '—', thinking: binding.thinking ?? null,
+              started, ended: Date.now(), status: event.outcome.status, checks, files,
+              tokens: delta ? delta.inputTokens + delta.outputTokens + (delta.cacheReadTokens ?? 0) + (delta.cacheWriteTokens ?? 0) : null,
+              cached: delta?.cacheReadTokens ?? null,
+            }).catch(() => {});
+            if (event.outcome.status === 'failed') {
+              if (!uncertain && !binding.delegation && !binding.managedBy && !signal.aborted)
+                this.limits.set(agent.id, { message: event.outcome.error.message, harness: binding.harness });
+              throw new Error(event.outcome.error.message);
+            }
             if (event.outcome.status === 'cancelled' && !signal.aborted && !interactionError) throw new Error('Harness cancelled the turn');
             break;
           }

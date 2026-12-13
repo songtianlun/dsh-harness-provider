@@ -22,7 +22,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-session/client'
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import {
-  AGENT_STATES, agentRows, completedRows, residentRows,
+  AGENT_STATES, filterBoard, agentRows, completedRows, residentRows,
   type AgentRow, type AgentState, type HarnessMark,
 } from './agent-board.js'
 
@@ -41,6 +41,16 @@ export const AGENTS_PICK_ATTRIBUTE = 'data-hp-agents-pick'
 export const agentsZh = {
   'agents.close': '关闭',
   'agents.title': 'Agent 运行',
+  'agents.overlap': '文件范围重叠',
+  'agents.wait': '已观察等待 {n} 分钟',
+  'agents.details': '详情',
+  'agents.search': '搜索项目、会话、Harness 或待审队友',
+  'agents.review': '审阅 {name}',
+  'agents.team': '子任务',
+  'agents.cancelled': '已中断',
+  'agents.failed': '失败',
+  'agents.noTeam': '暂无子任务',
+  'agents.teamError': '读取失败',
   'agents.pending': '待确认',
   'agents.running': '运行中',
   'agents.done': '已完成',
@@ -85,6 +95,16 @@ export const agentsZh = {
 export const agentsEn: Record<keyof typeof agentsZh, string> = {
   'agents.close': 'Close',
   'agents.title': 'Agents',
+  'agents.overlap': 'Overlapping files',
+  'agents.wait': 'Waiting for at least {n} min',
+  'agents.details': 'Details',
+  'agents.search': 'Project, session, Harness or reviewer',
+  'agents.review': 'Review {name}',
+  'agents.team': 'Subtasks',
+  'agents.cancelled': 'Interrupted',
+  'agents.failed': 'Failed',
+  'agents.noTeam': 'No subtasks',
+  'agents.teamError': 'Load failed',
   'agents.pending': 'Waiting',
   'agents.running': 'Running',
   'agents.done': 'Finished',
@@ -228,7 +248,9 @@ export function revealInSidebar(sessionId: string, items: readonly { workspaceId
 }
 
 /** Host commands passed through the slot injection face. */
+type Member = { name: string; id: string; parentId: string | null; status: 'running' | 'completed' | 'failed' | 'cancelled'; entries: Array<{ kind: string; title?: string }> }
 export interface AgentBoardInjected {
+  loadTeam: (sessionId: SessionId) => Promise<Member[]>
   openSession: (sessionId: SessionId) => void
   /** Last own task end of each cold Session, in one call; a Session left out has none to show. */
   loadCompletions: (sessionIds: SessionId[]) => Promise<Readonly<Record<string, number | null>>>
@@ -286,6 +308,11 @@ const STYLE = ''
   + '.hp-agents-card{margin:4px 0 8px;padding:8px;border-radius:16px;container-type:inline-size;'
   + 'box-shadow:inset 0 0 0 0.5px var(--dsw-alias-border-l3);display:flex;flex-direction:column;gap:6px}'
   + '.hp-agents-head{height:32px;display:flex;align-items:center;padding:0 6px}'
+  + '.hp-agents-head button,.hp-agents-detail button,.hp-agents-search{color:inherit;background:none;border:0;font:inherit;min-height:32px;cursor:pointer}'
+  + '.hp-agents-head button{margin-left:auto}.hp-agents-head button[aria-expanded=true]{color:var(--dsw-alias-state-business-primary)}'
+  + '.hp-agents-search{width:100%;box-sizing:border-box;border-bottom:1px solid var(--dsw-alias-border-l3);cursor:text;padding:4px}'
+  + '.hp-agents-detail{padding:0 10px 6px;overflow-wrap:anywhere}.hp-agents-detail div{margin:4px 0 4px 8px}'
+  + '@media(pointer:coarse){.hp-agents-search,.hp-agents-detail button,.hp-agents-head button{min-height:44px}.hp-agents-search{font-size:16px}.hp-agents-card .hp-agents-head{height:44px}}'
   + '.hp-agents-head b{font-size:15px;font-weight:600}'
   + '.hp-agents-tiles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}'
   + '.hp-agents-tile{height:60px;border-radius:12px;padding:8px 10px !important;box-sizing:border-box;display:flex;'
@@ -411,6 +438,33 @@ function stateLabel(row: AgentRow<SessionId>, t: Translate): string {
   return row.pending === undefined ? t(`agents.${row.state}`) : t(`agents.pending.${row.pending}`)
 }
 
+function TeamDetails({ id, load, t }: { id: SessionId; load: AgentBoardInjected['loadTeam']; t: Translate }) {
+  const [members, setMembers] = useState<Member[]>()
+  const [error, setError] = useState(false)
+  useEffect(() => {
+    let active = true
+    let timer: number
+    async function refresh() {
+      try {
+        const next = await load(id)
+        if (active) { setMembers(next); setError(false) }
+      } catch { if (active) setError(true) }
+      if (active) timer = window.setTimeout(refresh, 10000)
+    }
+    void refresh()
+    return () => { active = false; window.clearTimeout(timer) }
+  }, [id, load])
+  return <div className="hp-agents-detail">
+    {error ? t('agents.teamError') : members === undefined ? t('agents.completionsLoading') : !members.length ? t('agents.noTeam') : members.map(member => {
+      const parent = members.find(other => other.id === member.parentId)
+      const last = member.entries.at(-1)
+      return <div key={member.id}>{parent && parent.name + ' → '}{member.name} · {t(`agents.${member.status === 'completed' ? 'done' : member.status}`)}
+        {last?.kind === 'tool' && <div>{last.title?.split(' · ')[0]}</div>}
+      </div>
+    })}
+  </div>
+}
+
 function Row({ row, mark, pinned, unread, now, t, open, act }: {
   row: AgentRow<SessionId>; mark: HarnessMark | undefined; pinned: boolean; unread: boolean; now: number; t: Translate
   open: (id: SessionId) => void; act: (action: RowAction, row: AgentRow<SessionId>) => void
@@ -418,7 +472,7 @@ function Row({ row, mark, pinned, unread, now, t, open, act }: {
   const { Menu, StateDot, IconEllipsisOutlineRegular } = ui()
   const [menuOpen, setMenuOpen] = useState(false)
   const harness = mark?.harness
-  const meta = [stateLabel(row, t), row.workspace].filter(Boolean).join(' · ')
+  const meta = [mark?.review && row.state === 'pending' ? t('agents.review', { name: mark.review }) : stateLabel(row, t), row.workspace].filter(Boolean).join(' · ')
   const actions: RowAction[] = [pinned ? 'unpin' : 'pin', 'rename', 'fork', 'archive', 'copyId']
   const items: MenuItem[] = actions.map(id => ({ id, icon: actionIcon(id), label: t(`agents.menu.${id}`) }))
   return (
@@ -580,6 +634,23 @@ export function AgentBoard(props: AgentBoardProps): React.JSX.Element | null {
     : list.ids.filter(id => list.byId[id]?.blank === false && list.byId[id]?.origin !== 'subagent'), [host, list])
   const marks = useMarks(candidates, props.harnesses)
   const resident = useMemo(() => residentRows(list, statuses, marks), [list, statuses, marks])
+  const [waiting, setWaiting] = useState(new Map<SessionId, { key: string; since: number }>())
+  useEffect(() => {
+    setWaiting(previous => {
+      const next = new Map<SessionId, { key: string; since: number }>()
+      for (const row of rows) {
+        const key = statuses.get(row.id)?.pendingInteraction?.key
+        if (!key || row.state !== 'pending') continue
+        const old = previous.get(row.id)
+        next.set(row.id, old?.key === key ? old : { key, since: Date.now() })
+      }
+      if (next.size === previous.size && [...next].every(([id, item]) => previous.get(id) === item)) return previous
+      return next
+    })
+  }, [rows, statuses])
+  const [details, setDetails] = useState(false)
+  const [query, setQuery] = useState('')
+  const [team, setTeam] = useState<SessionId>()
   const [filter, setFilter] = useState<AgentState>('running')
   const [completionLoading, setCompletionLoading] = useState(false)
   const [completionError, setCompletionError] = useState(false)
@@ -656,13 +727,15 @@ export function AgentBoard(props: AgentBoardProps): React.JSX.Element | null {
   const counts = { pending: 0, running: 0, done: 0, resident: 0 }
   // The done tile counts unread completions (agentRows); its list also keeps read ones.
   for (const row of all) counts[row.state] += 1
-  const shown = filter === 'done' ? completed : all.filter(row => row.state === filter)
+  const shown = filterBoard(filter === 'done' ? completed : all.filter(row => row.state === filter), marks, details ? query : '')
 
   return createPortal(
     <>
       <style>{STYLE}</style>
       <section className="hp-agents-card" aria-label={t('agents.title')}>
-        <div className="hp-agents-head"><b>{t('agents.title')}</b></div>
+        <div className="hp-agents-head"><b>{t('agents.title')}</b>
+          <button type="button" aria-expanded={details} onClick={() => setDetails(!details)}>{t('agents.details')}</button></div>
+        {details && <input type="search" className="hp-agents-search" placeholder={t('agents.search')} aria-label={t('agents.search')} value={query} onChange={event => setQuery(event.target.value)} />}
         <div className="hp-agents-tiles">
           {AGENT_STATES.map(state => (
             <Tile key={state} state={state} count={counts[state]} selected={filter === state} t={t}
@@ -679,7 +752,12 @@ export function AgentBoard(props: AgentBoardProps): React.JSX.Element | null {
           {shown.length > 0 && (
             <section className="hp-agents-group">
               <h3><StateDot state={DOT[filter]} size={filter === 'running' ? 12 : 10} />{t(`agents.${filter}`)}</h3>
-              <div>{shown.map(row => <Row key={row.id} row={row} mark={marks.get(row.id)} pinned={pinned.has(row.id)} unread={row.state === 'done' && statuses.get(row.id)?.completionUnread === true} now={now} t={t} open={open} act={act} />)}</div>
+              <div>{shown.map(row => <div key={row.id}><Row row={row} mark={marks.get(row.id)} pinned={pinned.has(row.id)} unread={row.state === 'done' && statuses.get(row.id)?.completionUnread === true} now={now} t={t} open={open} act={act} />
+                {marks.get(row.id)?.overlap && <div className="hp-agents-detail">{t('agents.overlap')}</div>}
+                {details && waiting.has(row.id) && <div className="hp-agents-detail">{t('agents.wait', { n: Math.max(0, Math.floor((now - waiting.get(row.id)!.since) / 60000)) })}</div>}
+                {details && <><div className="hp-agents-detail">{marks.get(row.id)?.harness} · <button type="button" aria-expanded={team === row.id} onClick={() => setTeam(team === row.id ? undefined : row.id)}>{t('agents.team')}</button></div>
+                  {team === row.id && <TeamDetails id={row.id} load={props.loadTeam} t={t} />}</>}
+                </div>)}</div>
             </section>
           )}
         </div>

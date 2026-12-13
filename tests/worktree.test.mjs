@@ -72,3 +72,47 @@ test('a worktree starts from uncommitted work and merges back three-way as uncom
     await assert.rejects(createWorktree(plain, join(root, 'worktrees', 'session-c')), /不是 git 仓库/);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
+
+test('审阅只展示相对派发时的改动，含提交和新文件，不改暂存区', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-review-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const repo = await repository(root);
+  await writeFile(join(repo, 'original.txt'), 'mine');
+  const wt = await createWorktree(repo, join(root, 'child'));
+  await writeFile(join(wt.path, 'a.txt'), 'changed\n');
+  await git(wt.path, 'commit', '-qam', 'change');
+  await writeFile(join(wt.path, 'new.txt'), 'new\n');
+  const { reviewWorktree, worktreeContent } = await import('../dist/worktree.js');
+  const review = await reviewWorktree(wt, await worktreeContent(wt));
+  assert.match(review.diff, /\+changed/);
+  assert.match(review.diff, /\+new/);
+  assert.doesNotMatch(review.diff, /original.txt/);
+  assert.match(review.stat, /2 files changed/);
+  assert.equal(await git(repo, 'diff', '--cached'), '');
+});
+
+test('审阅预测冲突；预览后主目录的无关改动照常三方合并，冲突时不应用', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-preflight-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const repo = await repository(root);
+  const wt = await createWorktree(repo, join(root, 'child'));
+  await writeFile(join(wt.path, 'a.txt'), 'child\n');
+  const { reviewWorktree, worktreeContent } = await import('../dist/worktree.js');
+  const tree = await worktreeContent(wt);
+  const original = await reviewWorktree(wt, tree);
+  assert.deepEqual(original.conflicts, []);
+  await writeFile(join(repo, 'a.txt'), 'parent\n');
+  const preview = await reviewWorktree(wt, tree);
+  assert.deepEqual(preview.conflicts, ['a.txt']);
+  assert.deepEqual(await mergeWorktree(wt, tree), ['a.txt']);
+  assert.equal(await readFile(join(repo, 'a.txt'), 'utf8'), 'parent\n');
+  // The user's unrelated edit after review does not block the merge.
+  await writeFile(join(repo, 'a.txt'), 'one\ntwo\nthree\nfour\nfive\n');
+  await writeFile(join(repo, 'other.txt'), 'local');
+  assert.deepEqual(await mergeWorktree(wt, tree), []);
+  assert.equal(await readFile(join(repo, 'a.txt'), 'utf8'), 'child\n');
+  assert.equal(await readFile(join(repo, 'other.txt'), 'utf8'), 'local');
+  // A teammate change after review is refused.
+  await writeFile(join(wt.path, 'a.txt'), 'later\n');
+  await assert.rejects(mergeWorktree(wt, tree), /队友目录已变化/);
+});
