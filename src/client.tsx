@@ -3057,7 +3057,9 @@ const logos: Record<HarnessMeta['kind'], { mask: string; color: string }> = {
   'claude-code': { color: '#D97757', mask: svg('0 0 24 24', CLAUDE_PATH) },
 };
 const delegatedMask = `url("data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><mask id="m"><circle cx="5" cy="5" r="5" fill="#fff"/><path d="M3 3l4 4M7 4v3H4" stroke="#000" stroke-width="1.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/></mask><circle cx="5" cy="5" r="5" mask="url(#m)"/></svg>')}")`;
-const emptyStatusCell = '>span:first-child:is(:empty,:has(> [data-slot="sidebar.session.row.leading"]:empty))';
+// DSH 0.3 leaves an empty slot item when the schedule plugin has no mark to render.
+const emptyStatusCell = '>span:first-child:is(:empty,:has(> [data-slot="sidebar.session.row.leading"]))'
+  + ':not(:has(> [data-slot] > :not([data-slot-item]:empty)))';
 // Desktop expanded sidebar root (skipping collapsed rail and dsh-remote-control's phone drawer, which styles its own header).
 const sidebarRoot = 'html:not(:has(style[data-dsh-remote-control-drawer-selection])) [class*="_sidebarCol"] [class*="_root"]:has(>[class*="_logoRow"]):not([class*="_collapsed"])';
 const COMMON_MARK_STYLES =
@@ -3085,7 +3087,8 @@ const COMMON_MARK_STYLES =
   + `\n${sidebarRoot} [class*="_panelList"] [class*="_panelEntry"]{border-inline:0;border-radius:var(--dsw-radius-md);background-clip:border-box}`
   + `\n${sidebarRoot} [class*="_panelList"] [class*="_panelEntry"]>*:first-child,${sidebarRoot} [class*="_panelList"] [class*="_moreAnchor"]>*{flex:1;min-width:0;display:flex}`
   + `\n${sidebarRoot} [class*="_panelList"] [class*="_moreAnchor"]{flex-direction:row}`
-  + `\n${sidebarRoot} [class*="_panelList"] button[class*="_panelRow"]{width:100%;height:36px;min-height:36px;padding:0;margin:0;border-inline:0;border-radius:var(--dsw-radius-md);background-clip:border-box;justify-content:center}`
+  + `\n${sidebarRoot} [class*="_panelList"] button[class*="_panelRow"]{width:100%;height:36px;min-height:36px;padding:0;margin:0;border-inline:0;border-radius:var(--dsw-radius-md);background-clip:border-box;justify-content:center;gap:4px}`
+  + `\n${sidebarRoot} [class*="_panelList"] [class*="_panelTrailing"]{display:contents;opacity:1}`
   + `\n${sidebarRoot} [class*="_panelList"] [class*="_panelGlyph"] svg{width:18px;height:18px}`
   + `\n${sidebarRoot} [class*="_panelList"] [class*="_panelTitle"],${sidebarRoot} [class*="_panelList"] [class*="_panelUnpin"]{display:none}`
   + `\n${sidebarRoot}>[data-hp-agents]{order:2}`

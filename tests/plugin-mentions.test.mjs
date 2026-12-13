@@ -171,12 +171,18 @@ test('sidebar marks active turns as breathing, completed sessions as static, and
  const browser=await chromium.launch({headless:true});
  try {
   const page=await browser.newPage();
-  await page.setContent(`<style>:root{--dsw-alias-label-tertiary:rgb(128, 128, 128)}${css}</style><div data-hp-harness="dsh" data-hp-closed=""><span><div data-slot="sidebar.session.row.leading"></div></span></div><div data-hp-harness="dsh" data-hp-closed=""><span><div data-slot="sidebar.session.row.leading"><span data-session-schedule-mark></span></div></span></div><div data-hp-harness="dsh" data-hp-closed="" data-hp-delegated=""><span><div data-slot="sidebar.session.row.leading"></div></span></div>`);
+  const schedule = '<span data-session-schedule-mark></span>';
+  const emptyItem = '<span data-slot-item></span>';
+  const leading = (content, delegated = false) => `<div data-hp-harness="dsh" data-hp-closed ${delegated ? 'data-hp-delegated' : ''}><span><span data-slot="sidebar.session.row.leading">${content}</span></span></div>`;
+  await page.setContent(`<style>:root{--dsw-alias-label-tertiary:rgb(128, 128, 128)}${css}</style>
+    ${leading('')}${leading(schedule)}${leading('', true)}
+    ${leading(emptyItem)}${leading(emptyItem, true)}${leading(emptyItem + `<span data-slot-item>${schedule}</span>`, true)}`);
   const marks=await page.locator('[data-hp-harness="dsh"]').evaluateAll(rows=>rows.map(row=>{
    const cell=row.firstElementChild;
    return [getComputedStyle(cell,'::before').content,getComputedStyle(cell,'::before').backgroundColor,getComputedStyle(cell,'::after').content];
   }));
-  assert.deepEqual(marks,[['""','rgb(128, 128, 128)','none'],['none','rgba(0, 0, 0, 0)','none'],['""','rgb(128, 128, 128)','""']], 'empty host slots show gray logos and delegation badges without covering schedule marks');
+  const gray = ['""','rgb(128, 128, 128)','none'], badge = ['""','rgb(128, 128, 128)','""'], native = ['none','rgba(0, 0, 0, 0)','none'];
+  assert.deepEqual(marks,[gray,native,badge,gray,badge,native], '空插槽及空的插槽包装层应显示灰色图标和委派角标，已有日程标记时保留原标记');
   // The host paints a selected row with its hover gray; the plugin's sheet loads after it and tints the row with its Harness color.
   await page.setContent(`<style>.sessionRow.selected{background:rgb(60, 60, 60)}${css}</style><div role="treeitem" class="sessionRow selected" aria-selected="true" data-hp-harness="antigravity" data-hp-closed=""></div><div role="treeitem" class="sessionRow selected" aria-selected="true" data-hp-harness="claude-code"></div><div role="treeitem" class="sessionRow" aria-selected="false" data-hp-harness="antigravity"></div><div role="treeitem" class="sessionRow selected" aria-selected="true"></div><div role="treeitem" class="sessionRow selected" aria-selected="true" data-hp-harness="codex" data-hp-running=""></div>`);
   const tint=()=>page.locator('[role="treeitem"]').evaluateAll(rows=>rows.map(row=>[getComputedStyle(row).backgroundColor,getComputedStyle(row).animationName]));
@@ -269,8 +275,10 @@ test('sidebar hides New Session and moves panel entries to a horizontal icon bar
   .h_panelEntryWide .h_panelRow{width:100%;padding-right:38px}
   .h_panelUnpin{position:absolute;right:0;top:2px;width:28px;height:28px}
   .h_moreAnchor{display:flex;flex-direction:column}
-  .h_panelRow{display:flex;align-items:center;min-height:32px;padding:5px 9px;box-sizing:border-box;border:0;background:transparent}
+  .h_panelRow{display:flex;align-items:center;gap:6px;min-height:32px;padding:5px 9px;box-sizing:border-box;border:0;background:transparent}
   .h_panelGlyph{display:inline-flex;align-items:center;justify-content:center}
+  .h_panelTrailing{display:inline-flex;min-width:31px;margin-left:auto;font-size:12px}
+  .h_panelEntry:has(.h_panelUnpin):hover .h_panelTrailing{opacity:0}
   .h_regionArea{grid-column:2;grid-row:4;min-height:0;min-width:0;display:flex;flex-direction:column}
   .ws_root{flex:none;max-height:100cqh;display:flex;flex-direction:column;min-height:0}
   .ws_sectionHeader{flex:none;height:36px}
@@ -282,7 +290,7 @@ test('sidebar hides New Session and moves panel entries to a horizontal icon bar
   .h_collapsed .h_panelRow{width:36px;height:36px;justify-content:center;padding:0}
   [data-hp-agents]{height:180px}
  `;
- const entry=(label,unpin=true)=>`<div class="h_panelEntry h_panelEntryWide"><span><button type="button" class="h_panelRow" aria-label="${label}"><span class="h_panelGlyph"><svg width="16" height="16"></svg></span><span class="h_panelTitle">${label}</span></button></span>${unpin?'<button type="button" class="h_panelUnpin">x</button>':''}</div>`;
+ const entry=(label,unpin=true)=>`<div class="h_panelEntry h_panelEntryWide"><span><button type="button" class="h_panelRow" aria-label="${label}"><span class="h_panelGlyph"><svg width="16" height="16"></svg></span><span class="h_panelTitle">${label}</span><span class="h_panelTrailing"><span data-slot="sidebar.panellist.trailing" style="display:contents"></span></span></button></span>${unpin?'<button type="button" class="h_panelUnpin">x</button>':''}</div>`;
  const pageHtml=({collapsed=false,remoteDrawer=false,legacy=false}={})=>`<!doctype html><head><style>${hostCss}${markStyles}</style>${remoteDrawer?'<style data-dsh-remote-control-drawer-selection></style>':''}</head><body>
   <div class="h_sidebarCol"><div class="h_root${collapsed?' h_collapsed':''}">
    <div class="h_logoRow">deepseek HARNESS</div>
@@ -301,6 +309,7 @@ test('sidebar hides New Session and moves panel entries to a horizontal icon bar
   await page.setContent(pageHtml());
   const sync=()=>page.evaluate(`(${syncPanelTooltips})()`);
   await sync();
+  await page.locator('.h_panelRow').nth(1).hover();
   const expanded=await page.evaluate(()=>{
    const rect=s=>document.querySelector(s).getBoundingClientRect();
    const rows=[...document.querySelectorAll('.h_panelRow')];
@@ -317,6 +326,10 @@ test('sidebar hides New Session and moves panel entries to a horizontal icon bar
     rowTops:rows.map(r=>Math.round(r.getBoundingClientRect().top)),
     rowLefts:rows.map(r=>Math.round(r.getBoundingClientRect().left)),
     rowWidths:rows.map(r=>Math.round(r.getBoundingClientRect().width)),
+    centered:rows.every(row=>{
+     const button=row.getBoundingClientRect(), icon=row.querySelector('svg').getBoundingClientRect();
+     return Math.abs(icon.left+icon.right-button.left-button.right)<2 && Math.abs(icon.top+icon.bottom-button.top-button.bottom)<2;
+    }),
     titlesVisible:[...document.querySelectorAll('.h_panelTitle')].some(e=>getComputedStyle(e).display!=='none'),
     unpinsVisible:[...document.querySelectorAll('.h_panelUnpin')].some(e=>getComputedStyle(e).display!=='none'),
     titles:rows.map(r=>r.title),
@@ -330,6 +343,14 @@ test('sidebar hides New Session and moves panel entries to a horizontal icon bar
   assert.equal(new Set(expanded.rowTops).size,1,'all panel icons share one horizontal row');
   for (let i=1;i<expanded.rowLefts.length;i++) assert.ok(expanded.rowLefts[i]>expanded.rowLefts[i-1],'panel icons run left to right');
   assert.ok(Math.max(...expanded.rowWidths)-Math.min(...expanded.rowWidths)<=2,'panel icon buttons share equal width');
+  assert.ok(expanded.centered,'空状态不应把图标挤到按钮左侧');
+  const counted=await page.locator('.h_panelRow').nth(1).evaluate(row=>{
+   const trailing=row.querySelector('.h_panelTrailing');
+   trailing.firstElementChild.innerHTML='<span data-slot-item style="display:contents"><span>99+</span></span>';
+   const button=row.getBoundingClientRect(), icon=row.querySelector('svg').getBoundingClientRect(), count=trailing.querySelector('[data-slot-item]>span').getBoundingClientRect();
+   return getComputedStyle(trailing).opacity==='1' && icon.right<count.left && count.right<=button.right && Math.abs(icon.left+count.right-button.left-button.right)<2;
+  });
+  assert.ok(counted,'悬停时保留评审计数，图标和计数整体居中');
   assert.equal(expanded.titlesVisible,false,'panel labels stay hidden in the horizontal icon bar');
   assert.equal(expanded.unpinsVisible,false,'inline unpin controls stay hidden in the horizontal icon bar');
   assert.deepEqual(expanded.titles,['插件','自动化任务','Superagent','更多'],'hover tooltips mirror each entry aria-label');
