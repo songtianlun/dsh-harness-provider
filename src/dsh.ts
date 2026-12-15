@@ -68,6 +68,37 @@ function keepHandoff(previous: Binding['carry'], carry: Binding['carry']): Bindi
   return carry.throughSeq >= through && (carry.fromSeq ?? 0) < through ? { ...carry, handoff: previous.handoff, handoffThrough: through } : carry;
 }
 
+/** Rebuild a standalone first turn. Request snapshots, summaries and title prompts can contain earlier dialogue. */
+function singleTurnEvents(events: readonly SessionEvent[], atSeq: number): SessionEvent[] {
+  const start = events.findLastIndex(event => event.seq <= atSeq && event.type === 'turn/start');
+  if (start < 0 || events[atSeq]?.seq !== atSeq) throw new Error('无法定位所选轮次，请重新选择分支位置');
+  // Keep the effective permission settings without copying earlier conversation or request data.
+  const settings = new Map<string, SessionEvent>();
+  for (const event of events) {
+    if (event.seq > atSeq) break;
+    if (['permission/preset', 'sandbox/mode', 'approval/policy'].includes(event.type)) settings.set(event.type, event);
+  }
+  const selected: SessionEvent[] = [...settings.values()].map((event, i) => ({ ...event, seq: dshSession.SessionSeq(i) }));
+  for (const event of events.slice(start, atSeq + 1)) {
+    if (event.surfaceOp && event.surfaceOp !== 'append') continue;
+    const seq = dshSession.SessionSeq(selected.length);
+    switch (event.type) {
+      case 'user/message':
+        if (event.data.source.kind === 'user') selected.push({ type: event.type, seq, time: event.time, data: event.data, surfaceOp: 'append' });
+        break;
+      case 'turn/start': case 'step/start': case 'step/end': case 'turn/end':
+      case 'assistant/message': case 'tool/call': case 'tool/result': {
+        const copy = { ...event, seq, data: { ...event.data, turn: 1 } } as SessionEvent;
+        delete copy.sourceEventSeqs;
+        selected.push(copy);
+        break;
+      }
+    }
+    if (event.type === 'turn/end') break;
+  }
+  return selected;
+}
+
 /** DSH commands a Harness session keeps: the row stays DSH's, the work runs on the Harness's own command or mode. */
 const HARNESS_COMMANDS = new Set(['goal', 'plan', 'compact', 'clear']);
 const managedSelection = modelPick.extend({ fast: z.boolean().optional() }).strict();
@@ -1277,11 +1308,12 @@ export class HarnessService extends TypertRemoteService {
    * matches the target workspace and passes `Workspace.attachSession` validation (the host's
    * `sessionController.fork` always inherits the source Session's immutable `header.cwd`).
    */
-  private async createCrossWorkspaceFork(
+  private async createSeededFork(
     sourceAgent: Agent,
     events: readonly SessionEvent[],
     atSeq: number | undefined,
-    targetWorkspace: { id: string; path: string; attachSession(id: SessionId): Promise<void> },
+    targetWorkspace: { path: string; attachSession?(id: SessionId): Promise<void> },
+    sharePrefix: boolean,
   ): Promise<{ sessionId: SessionId }> {
     const hostCtx = rootContext(this.ctx);
     const hostAgents = (hostCtx.get('agents') ?? this.ctx.agents) as typeof this.ctx.agents & {
@@ -1291,7 +1323,7 @@ export class HarnessService extends TypertRemoteService {
     const toSeq = (dshSession as { SessionSeq?: (n: number) => number }).SessionSeq ?? ((n: number) => n);
     const toOffset = (dshSession as { SessionLogOffset?: (n: number) => number }).SessionLogOffset ?? ((n: number) => n);
     if (typeof hostAgents?.create !== 'function' || typeof buildForkSeed !== 'function') {
-      throw new RemoteError('gateway/internal', '当前宿主版本不支持跨工作区创建分支', {});
+      throw new RemoteError('gateway/internal', '当前宿主版本不支持按所选范围创建分支', {});
     }
     const boundary = atSeq !== undefined ? toSeq(atSeq) : this.latestCompletedPrefixBoundary(events);
     if (boundary === undefined || events[boundary]?.seq !== boundary) {
@@ -1305,7 +1337,8 @@ export class HarnessService extends TypertRemoteService {
     }
     await this.ctx.sessions.flush(sourceAgent.session);
     const stored = await (this.ctx.get('sessionPersistence') as { stat?(id: SessionId): Promise<{ eventCount?: number } | undefined> } | undefined)?.stat?.(sourceAgent.id).catch(() => undefined);
-    const endSeq = toOffset(Math.min(boundary + 1, stored?.eventCount ?? boundary + 1));
+    // A single turn has new sequence numbers. Sharing any parent prefix would restore old messages on disk.
+    const endSeq = toOffset(sharePrefix ? Math.min(boundary + 1, stored?.eventCount ?? boundary + 1) : 0);
     const seed = buildForkSeed(events, boundary);
     const childId = brandString<SessionId>(`session-${randomUUID()}`);
     const defaults = this.ctx.get('agentDefaultModel')?.currentSelection?.();
@@ -1336,7 +1369,7 @@ export class HarnessService extends TypertRemoteService {
       },
     });
     try {
-      await targetWorkspace.attachSession(childId);
+      await targetWorkspace.attachSession?.(childId);
     } catch (error) {
       await handle.dispose?.().catch(() => undefined);
       throw error;
@@ -1386,30 +1419,12 @@ export class HarnessService extends TypertRemoteService {
         throw new Error('请先等待当前请求结束');
       }
       const events = agent.session.snapshotEvents();
-      const effectiveAtSeq = atSeq ?? (events.length ? events[events.length - 1]!.seq : undefined);
-      const cut = effectiveAtSeq !== undefined ? effectiveAtSeq + 1 : events.length;
+      const effectiveAtSeq = atSeq ?? (scope === 'turn' ? this.latestCompletedPrefixBoundary(events) : events.at(-1)?.seq);
+      const turnEvents = scope === 'turn' ? singleTurnEvents(events, effectiveAtSeq ?? -1) : undefined;
+      const cut = turnEvents?.length ?? (effectiveAtSeq !== undefined ? effectiveAtSeq + 1 : events.length);
       const nativeSel = binding ? undefined : await this.bindings.readNativeSelection(sessionId);
-
-      // Compute the starting event boundary for model context.
-      let fromSeq: number | undefined;
-      if (scope === 'turn') {
-        const boundary = effectiveAtSeq !== undefined
-          ? (events.find(event => event.type === 'turn/end' && event.seq >= effectiveAtSeq)
-            ?? [...events].reverse().find(event => event.type === 'turn/end' && event.seq <= effectiveAtSeq))
-          : [...events].reverse().find(event => event.type === 'turn/end');
-        let turnStartSeq: number | undefined;
-        if (boundary?.type === 'turn/end') {
-          turnStartSeq = events.find(event => event.type === 'turn/start' && event.data.turn === boundary.data.turn)?.seq;
-        }
-        if (turnStartSeq === undefined) {
-          const target = effectiveAtSeq ?? Number.MAX_SAFE_INTEGER;
-          turnStartSeq = [...events].reverse().find(event => event.type === 'user/message' && event.data.source.kind === 'user' && event.seq <= target)?.seq;
-        }
-        fromSeq = turnStartSeq !== undefined && turnStartSeq > 0 ? turnStartSeq : undefined;
-      } else {
-        const minSeq = binding ? (binding.carry?.fromSeq ?? binding.clearedThroughSeq) : nativeSel?.clearedThroughSeq;
-        fromSeq = minSeq !== undefined && minSeq > 0 && (effectiveAtSeq === undefined || effectiveAtSeq >= minSeq) ? minSeq : undefined;
-      }
+      const minSeq = binding ? (binding.carry?.fromSeq ?? binding.clearedThroughSeq) : nativeSel?.clearedThroughSeq;
+      const fromSeq = !turnEvents && minSeq !== undefined && minSeq > 0 && (effectiveAtSeq === undefined || effectiveAtSeq >= minSeq) ? minSeq : undefined;
 
       // Try native session/fork only when staying in the same workspace, same external Harness, and carrying full history.
       let nativeRef: Binding['nativeRef'] | undefined;
@@ -1450,8 +1465,12 @@ export class HarnessService extends TypertRemoteService {
       }
 
       let child: { sessionId: SessionId };
-      if ((crossWorkspace || (sideChat && agent.status === 'running')) && targetWorkspace) {
-        child = await this.createCrossWorkspaceFork(agent, events, atSeq, targetWorkspace);
+      if (turnEvents) {
+        const path = targetWorkspace?.path ?? this.sessionCwd(agent, binding);
+        if (!path) throw new Error('目标工作区目录不可用');
+        child = await this.createSeededFork(agent, turnEvents, turnEvents.length - 1, targetWorkspace ?? { path }, false);
+      } else if ((crossWorkspace || (sideChat && agent.status === 'running')) && targetWorkspace) {
+        child = await this.createSeededFork(agent, events, atSeq, targetWorkspace, true);
       } else {
         child = await nativeFork({ sessionId: SessionId(sessionId), ...(atSeq !== undefined ? { atSeq } : {}) });
       }

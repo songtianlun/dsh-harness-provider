@@ -188,12 +188,56 @@ test('后端 harness.fork 支持跨工作区、仅带本轮上下文、切换 Ha
     const turnBinding = await service.bindings.read(singleTurn.sessionId);
     assert.equal(turnBinding.harness, 'codex');
     assert.equal(turnBinding.cwd, wsBPath);
-    assert.deepEqual(turnBinding.carry, { throughSeq: 8, fromSeq: 4 });
-    assert.equal(turnBinding.clearedThroughSeq, 4);
-    const turnTranscript = branchTranscript(sourceEvents, turnBinding.carry.throughSeq, 40000, { fromSeq: turnBinding.carry.fromSeq });
-    assert.doesNotMatch(turnTranscript, /第一轮问题/);
-    assert.match(turnTranscript, /第二轮问题/);
-    assert.match(turnTranscript, /第二轮回答/);
+    const assertSecondTurn = async id => {
+      const events = agents.get(id).session.snapshotEvents();
+      assert.deepEqual(events.slice(0, 4), sourceEvents.slice(4).map((event, seq) => ({
+        ...event, seq, ...('turn' in event.data ? { data: { ...event.data, turn: 1 } } : { surfaceOp: 'append' }),
+      })));
+      assert.equal(events[4].type, 'session/end-seed');
+      assert.doesNotMatch(JSON.stringify(events), /第一轮/);
+      const binding = await service.bindings.read(id);
+      if (binding) {
+        assert.equal(binding.nativeRef, undefined);
+        assert.deepEqual(binding.carry, { throughSeq: 4 });
+        assert.equal(binding.clearedThroughSeq, undefined);
+        const transcript = branchTranscript(events, binding.carry.throughSeq, 40000, binding.carry);
+        assert.doesNotMatch(transcript, /第一轮/);
+        assert.match(transcript, /第二轮问题/);
+        assert.match(transcript, /第二轮回答/);
+      }
+    };
+    await assertSecondTurn(singleTurn.sessionId);
+    assert.equal(createdAgents.at(-1).parentSource.endSeq, 0);
+    const same = await service.fork({ sessionId: 'src-1', atSeq: 7, workspaceId: 'ws-a', scope: 'turn', harness: 'codex' });
+    assert.ok(wsA.sessionIds.includes(same.sessionId));
+    await assertSecondTurn(same.sessionId);
+    const again = await service.fork({ sessionId: same.sessionId, scope: 'turn' });
+    await assertSecondTurn(again.sessionId);
+    assert.deepEqual(agents.get('src-1').session.snapshotEvents(), makeSessionEvents());
+
+    // 在中间一轮创建旁聊。保留权限和工具活动，排除旧请求快照、后续轮次及指向旧事件的引用。
+    const rich = [
+      ...sourceEvents.slice(0, 4),
+      { type: 'sandbox/mode', data: { mode: 'read-only' } },
+      ...sourceEvents.slice(4, 6),
+      { type: 'session/title-llm-request', data: { messages: ['第一轮问题'] } },
+      { type: 'assistant/message', data: { turn: 2, step: 1, message: { content: [{ type: 'tool-call', name: 'read', id: 't' }] } } },
+      { type: 'tool/call', data: { turn: 2, step: 1, callId: 't', name: 'read' } },
+      { type: 'tool/result', data: { turn: 2, step: 1, message: { toolCallId: 't', source: { kind: 'tool', callId: 't' } } }, surfaceOp: 'append', sourceEventSeqs: [1] },
+      ...sourceEvents.slice(6),
+      { type: 'turn/start', data: { turn: 3 } },
+      { type: 'user/message', data: { source: { kind: 'user' }, content: [{ type: 'text', text: '第三轮' }] } },
+    ].map((event, seq) => ({ ...event, seq }));
+    wsA.sessionIds.push('src-rich');
+    agents.set('src-rich', makeFakeAgent('src-rich', wsAPath, rich));
+    const discussion = await service.fork({ sessionId: 'src-rich', atSeq: 12, scope: 'turn', sideChat: true, harness: 'codex' });
+    const log = agents.get(discussion.sessionId).session.snapshotEvents();
+    assert.deepEqual(log.map(e => e.type), ['sandbox/mode', 'turn/start', 'user/message', 'assistant/message', 'tool/call', 'tool/result', 'assistant/message', 'turn/end', 'session/end-seed']);
+    assert.equal(log[5].sourceEventSeqs, undefined);
+    assert.doesNotMatch(JSON.stringify(log), /第一轮|第三轮/);
+    const { carry } = await service.bindings.readDelegated(discussion.sessionId);
+    assert.match(branchTranscript(log, carry.throughSeq, 40000, carry), /第二轮问题.*工具调用：read.*第二轮回答/s);
+    await assert.rejects(service.fork({ sessionId: 'src-rich', atSeq: 99, scope: 'turn' }), /无法定位所选轮次/);
 
     // 3. 跨工作区 + 仅当前轮次 + 切到 DSH 原生
     const toDsh = await service.fork({
@@ -203,12 +247,7 @@ test('后端 harness.fork 支持跨工作区、仅带本轮上下文、切换 Ha
     assert.ok(wsB.sessionIds.includes(toDsh.sessionId));
     assert.equal(agents.get(toDsh.sessionId)?.session.header.cwd, wsBPath);
     assert.equal(await service.bindings.read(toDsh.sessionId), undefined);
-    const nativeSel = await service.bindings.readNativeSelection(toDsh.sessionId);
-    assert.equal(nativeSel?.clearedThroughSeq, 4);
-    const child3Events = agents.get(toDsh.sessionId).session.snapshotEvents();
-    const clearEvent = child3Events.find(e => e.type === 'system/message' && e.surfaceOp?.op === 'replace');
-    assert.ok(clearEvent, '切到 DSH 原生且仅带本轮时应替换清理本轮之前的模型历史');
-    assert.deepEqual(clearEvent.sourceEventSeqs, [1, 2]);
+    await assertSecondTurn(toDsh.sessionId);
 
     // 4. 中间执行过 /clear（clearedThroughSeq: 4，仅有第 2 轮 turns）时，同工作区回头分支第 1 轮走原生 fork 并自动降级为 carry 承接
     await service.bindings.write({
@@ -328,12 +367,16 @@ test('真实宿主全栈（SQLite 持久化 + WorkspaceRegistry + AgentLoop + �
     });
     const modelSource = { kind: 'model', provider: 'mock', model: 'mock' };
     srcAgent.session.append('turn/start', { turn: 1 });
+    srcAgent.session.append('step/start', { turn: 1, step: 1 });
     srcAgent.session.append('user/message', createUserMessage({ content: [{ type: 'text', text: '第一轮' }], source: { kind: 'user' } }), { surfaceOp: 'append' });
     srcAgent.session.append('assistant/message', { turn: 1, step: 1, stream: [], message: createAssistantMessage({ content: [{ type: 'text', text: '答复一' }], source: modelSource }) }, { surfaceOp: 'append' });
+    srcAgent.session.append('step/end', { turn: 1, step: 1 });
     srcAgent.session.append('turn/end', { turn: 1, reason: { kind: 'stop' } });
     srcAgent.session.append('turn/start', { turn: 2 });
+    srcAgent.session.append('step/start', { turn: 2, step: 1 });
     srcAgent.session.append('user/message', createUserMessage({ content: [{ type: 'text', text: '第二轮' }], source: { kind: 'user' } }), { surfaceOp: 'append' });
     srcAgent.session.append('assistant/message', { turn: 2, step: 1, stream: [], message: createAssistantMessage({ content: [{ type: 'text', text: '答复二' }], source: modelSource }) }, { surfaceOp: 'append' });
+    srcAgent.session.append('step/end', { turn: 2, step: 1 });
     srcAgent.session.append('turn/end', { turn: 2, reason: { kind: 'stop' } });
     await ctx.sessions.flush(srcAgent.session);
     await wsA.attachSession(srcId);
@@ -374,16 +417,25 @@ test('真实宿主全栈（SQLite 持久化 + WorkspaceRegistry + AgentLoop + �
     await new Promise(r => setTimeout(r, 150));
     assert.ok(service);
 
-    const resCodex = await service.fork({ sessionId: srcId, atSeq: 7, workspaceId: wsB.id, scope: 'turn', harness: 'codex' });
+    const resCodex = await service.fork({ sessionId: srcId, atSeq: 11, workspaceId: wsB.id, scope: 'turn', harness: 'codex' });
     assert.ok(wsB.sessionIds.includes(resCodex.sessionId));
     assert.ok(!wsA.sessionIds.includes(resCodex.sessionId));
     assert.equal(ctx.agents.get(resCodex.sessionId)?.session.header.cwd, wsBDir);
     assert.equal((await ctx.sessionPersistence.stat(resCodex.sessionId))?.header.cwd, wsBDir);
 
-    const resDsh = await service.fork({ sessionId: srcId, atSeq: 7, workspaceId: wsB.id, scope: 'turn', harness: 'dsh' });
+    const resDsh = await service.fork({ sessionId: srcId, atSeq: 11, workspaceId: wsB.id, scope: 'turn', harness: 'dsh' });
     assert.ok(wsB.sessionIds.includes(resDsh.sessionId));
     assert.equal((await ctx.sessionPersistence.stat(resDsh.sessionId))?.header.cwd, wsBDir);
 
+    for (const { sessionId } of [resCodex, resDsh]) {
+      const reader = await ctx.sessionPersistence.open(sessionId, 'read');
+      try {
+        const { events } = await reader.read();
+        assert.deepEqual(events.filter(e => e.type === 'user/message').map(e => e.data.content[0].text), ['第二轮']);
+        assert.deepEqual(events.filter(e => e.type === 'assistant/message').map(e => e.data.message.content[0].text), ['答复二']);
+        assert.deepEqual(events.map(e => e.seq), events.map((_, i) => i));
+      } finally { await reader.close(); }
+    }
     await pluginFiber.dispose();
     assert.ok(ctx.agents.get(resCodex.sessionId), '跨工作区分叉会话在插件重载后应继续存活');
     assert.ok(ctx.agents.get(resDsh.sessionId), 'DSH 原生跨工作区分叉会话在插件重载后应继续存活');
