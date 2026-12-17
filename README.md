@@ -31,7 +31,7 @@
 ## 前置条件
 
 - Node.js 22 或更高版本。
-- 使用 DSH 0.1.7-rc.2 的 Web Profile，或 DSH 0.2.0-rc.1 / 0.2.0-rc.2 / 0.2.1-rc.2 / 0.2.1-rc.3 / 0.2.1-rc.5 / 0.2.2-rc.1 / 0.2.2-rc.2 / 0.2.2-rc.3 / 0.2.2-rc.5 / 0.3.0-rc.1 / 0.3.0-rc.2 桌面版。本插件按这些版本的消息来源、工具结果、预设注册表和实时配置接口构建。各版本的验证范围见 [实现状态](docs/implementation-status.md)。
+- 使用 DSH 0.1.7-rc.2 的 Web Profile，或 DSH 0.2.0-rc.1 / 0.2.0-rc.2 / 0.2.1-rc.2 / 0.2.1-rc.3 / 0.2.1-rc.5 / 0.2.2-rc.1 / 0.2.2-rc.2 / 0.2.2-rc.3 / 0.2.2-rc.5 / 0.3.0-rc.1 / 0.3.0-rc.2 / 0.3.0-rc.3 桌面版。本插件按这些版本的消息来源、工具结果、预设注册表和实时配置接口构建。各版本的验证范围见 [实现状态](docs/implementation-status.md)。
 - 已安装并完成登录或环境配置的 [Codex CLI](https://developers.openai.com/codex/cli/)、[Claude Code CLI](https://docs.anthropic.com/en/docs/claude-code/overview)（或托管 Claude Code 的 `reclaude`），或支持原生 `acp` 子命令的 Antigravity CLI（`agy`），或 [Pi](https://github.com/earendil-works/pi)（可直接使用 DSH 外部模型，或另行配置 Pi 自己的服务商）（`npm i -g @earendil-works/pi-coding-agent`，`pi` v0.81.0 及以上）。
 
 ## 安装
@@ -39,11 +39,11 @@
 将发布包加入 DSH Profile，然后启动 DSH：
 
 ```sh
-dsh plugin --profile web add /absolute/path/dsh-harness-provider-0.2.12.tgz
+dsh plugin --profile web add /absolute/path/dsh-harness-provider-0.2.13.tgz
 dsh --profile web
 ```
 
-桌面版可在插件管理器中安装同一个 `dsh-harness-provider-0.2.12.tgz`，然后重新启动 DSH。
+桌面版可在插件管理器中安装同一个 `dsh-harness-provider-0.2.13.tgz`，然后重新启动 DSH。
 
 外部 Harness 不需要 DeepSeek API Key。首次引导时可以选择“稍后配置”；插件会在当前会话使用外部 Harness 时跳过 DeepSeek 凭据引导。
 
