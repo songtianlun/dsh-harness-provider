@@ -113,6 +113,10 @@ const zh = {
   'effort.high': '高', 'effort.xhigh': '极高', 'effort.max': '最大', 'effort.ultra': '极限', 'effort.default': '默认',
   permissionAria: '权限模式', 'mode.blocked': '尚未授权', 'mode.plan': '计划模式', 'mode.default': '默认', 'mode.acceptEdits': '接受编辑', 'mode.accept-edits': '接受编辑', 'mode.auto': '自动',
   'mode.bypassPermissions': '完全权限', 'mode.dangerFullAccess': '完全权限', 'mode.workspaceWrite': '工作区可写', 'mode.readOnly': '只读',
+  'codex.workspace-write': '请求批准', 'codex.agent': '帮我批准', 'codex.agent-full-access': '完全访问权限', 'codex.read-only': '只读',
+  'codex.workspace-write.hint': '编辑工作区外的文件和使用互联网时始终询问',
+  'codex.agent.hint': '仅对检测到的风险操作请求批准',
+  'codex.agent-full-access.hint': '可不受限制地访问互联网和你电脑上的任何文件',
   'mode.agent-full-access': '完全权限', 'mode.agent': '自动审批', 'mode.read-only': '逐项审批',
   contextAria: '上下文', contextUsed: '上下文已用', contextWindow: '模型窗口', sessionTotal: '本会话累计',
   quotaAria: '额度', quotaUsed: '已用', quotaLeft: '剩余', quotaReset: '{time} 重置', balance: '余额', balanceTotal: '账户余额',
@@ -204,6 +208,10 @@ const en: Record<keyof typeof zh,string> = {
   'effort.high':'High', 'effort.xhigh':'Extra High', 'effort.max':'Max', 'effort.ultra':'Ultra', 'effort.default':'Default',
   permissionAria:'Permission mode', 'mode.blocked':'Access not granted', 'mode.plan':'Plan mode', 'mode.default':'Default', 'mode.acceptEdits':'Accept edits', 'mode.accept-edits':'Accept edits', 'mode.auto':'Auto mode',
   'mode.bypassPermissions':'Full access', 'mode.dangerFullAccess':'Full access', 'mode.workspaceWrite':'Workspace write', 'mode.readOnly':'Read-only',
+  'codex.workspace-write': 'Ask for approval', 'codex.agent': 'Approve for me', 'codex.agent-full-access': 'Full access', 'codex.read-only': 'Read-only',
+  'codex.workspace-write.hint': 'Always ask before editing files outside the workspace or accessing the internet',
+  'codex.agent.hint': 'Only ask for actions detected as potentially unsafe',
+  'codex.agent-full-access.hint': 'Unrestricted access to the internet and any file on your computer',
   'mode.agent-full-access':'Full access', 'mode.agent':'Approve for me', 'mode.read-only':'Ask for approval',
   contextAria:'Context', contextUsed:'Context used', contextWindow:'Model window', sessionTotal:'Session total',
   quotaAria:'Quota', quotaUsed:'Used', quotaLeft:'Left', quotaReset:'Resets {time}', balance:'Balance', balanceTotal:'Account balance',
@@ -678,6 +686,23 @@ const subscribeHarnessCatalog = (listener: () => void) => { catalogListeners.add
 const currentHarnessCatalog = (): readonly HarnessMeta[] => knownHarnessCatalog;
 const useHarnessCatalog = () => useSyncExternalStore(subscribeHarnessCatalog, currentHarnessCatalog, currentHarnessCatalog);
 const harnessKind = (id: string): HarnessMeta['kind'] | undefined => knownHarnessMeta.get(id)?.kind ?? (id === 'dsh' ? 'dsh' : (BUILTIN_EXTERNAL_HARNESSES as readonly string[]).includes(id) ? id as HarnessMeta['kind'] : undefined);
+function permissionMenu(t: T, harness: string, modes: Models['permissionModes']) {
+  const kind = harnessKind(harness);
+  const name = (id: string, fallback: string) => {
+    if (harness === 'dsh') return nativePresetLabel(t, id, fallback);
+    if (id === 'default' && (kind === 'pi' || isFullAccessOnly(kind))) return t('mode.agent-full-access');
+    const key = `codex.${id}` as Key;
+    return kind === 'codex' && key in zh ? t(key) : modeLabel(t, id, fallback);
+  };
+  const hint = (id: string) => {
+    const key = `codex.${id}.hint` as Key;
+    return kind === 'codex' && key in zh ? t(key) : undefined;
+  };
+  // Keep read-only in the catalog for existing sessions and discussions, outside the picker.
+  const choices = kind === 'codex' ? modes.filter(mode => mode.id !== 'read-only') : modes;
+  return { name, hint, choices };
+}
+
 const harnessLabel = (id: string, t: T): string => {
   const label = knownHarnessMeta.get(id)?.label;
   // DSH native's default name follows the UI language; a user's rename shows as written.
@@ -736,9 +761,7 @@ function DispatchPick({ harness, pick, load, disabled, onChange, unset, defaultL
   // A Harness offering one mode (full access only) or none has no permission to pick.
   const modes = catalog?.permissionModes ?? [];
   const offersPermission = !!permission && (!catalog || modes.length > 1 || !!permission.value);
-  // Pi's `default` is its full access (its other modes ask).
-  const permissionName = (id: string, fallback: string) => harness === 'dsh' ? nativePresetLabel(t, id, fallback)
-    : harnessKind(harness) === 'pi' && id === 'default' ? t('mode.agent-full-access') : modeLabel(t, id, fallback);
+  const { name: permissionName, choices } = permissionMenu(t, harness, modes);
   const permissionText = permission?.value ? permissionName(permission.value, modes.find(mode => mode.id === permission.value)?.label ?? permission.value) : undefined;
   const defaultMode = modes.find(mode => mode.id === catalog?.defaultPermissionModeId);
   const defaultPermissionText = defaultMode && permissionName(defaultMode.id, defaultMode.label);
@@ -776,7 +799,7 @@ function DispatchPick({ harness, pick, load, disabled, onChange, unset, defaultL
       </>}
       {pane === 'permission' && permission && catalog && !catalog.error && <>
         <Option label={unset ?? defaultWord} hint={unset ? undefined : defaultPermissionText} selected={!permission.value} onClick={() => { permission.select(undefined); close(); }} />
-        {modes.map(mode => <Option key={mode.id} icon={<Shield kind={shieldKind(mode.id, mode.dangerous)} />} label={permissionName(mode.id, mode.label)} selected={mode.id === permission.value}
+        {choices.map(mode => <Option key={mode.id} icon={<Shield kind={shieldKind(mode.id, mode.dangerous)} />} label={permissionName(mode.id, mode.label)} selected={mode.id === permission.value}
           onClick={() => { permission.select(mode.id); close(); }} />)}
       </>}
     </div>}
@@ -1121,8 +1144,9 @@ function SessionRecovery({ sessionId, recover, running, onChange }: {
 
 type ModalSelectOption = { value: string; label: string; hint?: string; icon?: ReactNode };
 /** Modal dropdown using the project's `.hp-menu` + `Option` surface, portaled above the modal so long lists never clip. */
-function ModalSelect({ value, options, label, disabled = false, onChange }: {
+function ModalSelect({ value, fallbackLabel, options, label, disabled = false, onChange }: {
   value: string;
+  fallbackLabel?: string;
   options: ModalSelectOption[];
   label: string;
   disabled?: boolean;
@@ -1228,7 +1252,7 @@ function ModalSelect({ value, options, label, disabled = false, onChange }: {
         if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); setOpen(true); }
       }}>
       {selected?.icon && <span className="hp-option-icon">{selected.icon}</span>}
-      <span className="hp-dispatch-select-label">{selected?.label ?? value}</span>
+      <span className="hp-dispatch-select-label">{selected?.label ?? fallbackLabel ?? value}</span>
       <Chevron open={open} />
     </button>
     {open && createPortal(<div ref={menuRef} className="hp-menu hp-dispatch-menu" role="menu" aria-label={label} style={pos}
@@ -1487,8 +1511,7 @@ export function DispatchConfirmOverlay({ subscribe, loadModels, answer, t }: Inj
   const effectiveModel = selectedModel ?? models.find(entry => entry.id === catalog?.defaultModel?.id);
   const efforts = (catalog?.thinkingOptions ?? []).filter(option => !effectiveModel?.thinkingOptionIds || effectiveModel.thinkingOptionIds.includes(option.id));
   const modes = catalog?.permissionModes ?? [];
-  const permissionName = (id: string, fallback: string) => harness === 'dsh' ? nativePresetLabel(t, id, fallback)
-    : harnessKind(harness) === 'pi' && id === 'default' ? t('mode.agent-full-access') : modeLabel(t, id, fallback);
+  const { name: permissionName, choices } = permissionMenu(t, harness, modes);
   const defaultModelLabel = catalog?.defaultModel?.label;
   const defaultEffort = efforts.find(option => option.id === catalog?.defaultThinkingOptionId);
   const defaultEffortLabel = defaultEffort && effortLabel(t, defaultEffort.id, defaultEffort.label);
@@ -1567,11 +1590,11 @@ export function DispatchConfirmOverlay({ subscribe, loadModels, answer, t }: Inj
         </div>
         <div className="hp-dispatch-field">
           <span className="hp-dispatch-label">{t('menuPermission')}</span>
-          <ModalSelect label={t('menuPermission')} disabled={busy || (!!catalog && modes.length <= 1 && !permission)} value={permission}
+          <ModalSelect label={t('menuPermission')} fallbackLabel={permissionName(permission, permission)} disabled={busy || (!!catalog && modes.length <= 1 && !permission)} value={permission}
             options={[
               { value: '', label: defaultPermissionLabel ? t('dispatchConfirmDefaultWith', { value: defaultPermissionLabel }) : t('dispatchConfirmDefault') },
               ...(permission && !modes.some(mode => mode.id === permission) ? [{ value: permission, label: permissionName(permission, permission), icon: <Shield kind={shieldKind(permission, false)} /> }] : []),
-              ...modes.map(mode => ({ value: mode.id, label: permissionName(mode.id, mode.label), icon: <Shield kind={shieldKind(mode.id, mode.dangerous)} /> })),
+              ...choices.map(mode => ({ value: mode.id, label: permissionName(mode.id, mode.label), icon: <Shield kind={shieldKind(mode.id, mode.dangerous)} /> })),
             ]}
             onChange={setPermission} />
         </div>
@@ -1743,7 +1766,7 @@ export function HarnessSelect({ sessionId, useSessions, read, select, quota, sub
   </div>;
 }
 
-// ---- permission seat (external Harness only): Claude Code switches modes, Codex only reports its sandbox policy ----
+// ---- permission seat (external Harness only) ----
 export function HarnessPermission({ sessionId, locked, useSessions, read, models, selectPermission, subscribe, t }: PermissionProps) {
   const [state,setState] = useState<State>();
   const [catalogState,setCatalog] = useState<{ harness: State['harness']; data: Models }>();
@@ -1754,6 +1777,7 @@ export function HarnessPermission({ sessionId, locked, useSessions, read, models
   const generation = useRef(0);
   const root = useRef<HTMLDivElement>(null);
   const close = useCallback(() => setOpen(false), []);
+  const menu = useOnScreen<HTMLDivElement>([open, catalogState]);
   useDismiss(open, close, root);
   useEffect(() => subscribe(() => setReload(n => n + 1)), [subscribe]);
   // Opening re-reads the directory. Closing does not: a pick closes the menu and still has to land its answer.
@@ -1778,10 +1802,8 @@ export function HarnessPermission({ sessionId, locked, useSessions, read, models
   const current = modes.find(mode => mode.id === state.permission) ?? (state.permission ? { id: state.permission, label: state.permission, dangerous: false }
     : modes.find(mode => mode.id === catalog?.defaultPermissionModeId) ?? modes[0]);
   if (!current) return null;
-  // Pi's `default` is its full access (its other modes ask).
-  const label = (id: string, fallback: string) => (isFullAccessOnly(harnessKind(state.harness)) || harnessKind(state.harness) === 'pi') && id === 'default'
-    ? t('mode.agent-full-access') : modeLabel(t, id, fallback);
-  const selectable = modes.length > 0;
+  const { name: label, hint, choices } = permissionMenu(t, state.harness, modes);
+  const selectable = choices.length > 0;
   const disabled = !selectable || locked || busy || !!summary?.running || state.recoveryRequired || !!state.subagent;
   async function choose(id: string) {
     const version = generation.current; setBusy(true); setError(undefined); close();
@@ -1797,8 +1819,8 @@ export function HarnessPermission({ sessionId, locked, useSessions, read, models
         <span className="hp-chip-label">{label(current.id, current.label)}</span>
         {selectable && <Chevron open={open} />}
       </button>
-      {open && selectable && <div className="hp-menu hp-menu-left" role="menu" aria-label={t('permissionAria')}>
-        {modes.map(mode => <Option key={mode.id} icon={<Shield kind={shieldKind(mode.id, mode.dangerous)} />} label={label(mode.id, mode.label)} selected={mode.id === current.id}
+      {open && selectable && <div ref={menu} className="hp-menu hp-menu-left" role="menu" aria-label={t('permissionAria')}>
+        {choices.map(mode => <Option key={mode.id} icon={<Shield kind={shieldKind(mode.id, mode.dangerous)} />} label={label(mode.id, mode.label)} hint={hint(mode.id)} selected={mode.id === current.id}
           onClick={() => { if (mode.id !== current.id) void choose(mode.id); else close(); }} />)}
       </div>}
     </div>

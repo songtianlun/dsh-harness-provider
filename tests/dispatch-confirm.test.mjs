@@ -121,7 +121,7 @@ const catalogs = {
     defaultModel: { id: 'gpt-5.4', label: 'GPT-5.4' },
     thinkingOptions: [{ id: 'low', label: 'Low' }, { id: 'medium', label: 'Medium' }, { id: 'high', label: 'High' }],
     defaultThinkingOptionId: 'medium',
-    permissionModes: [{ id: 'read-only', label: 'Read only' }, { id: 'agent', label: 'Approve for me' }, { id: 'agent-full-access', label: 'Full access' }],
+    permissionModes: [{ id: 'read-only', label: 'Read only' }, { id: 'workspace-write', label: 'Workspace access' }, { id: 'agent', label: 'Approve for me' }, { id: 'agent-full-access', label: 'Full access' }],
     defaultPermissionModeId: 'agent',
   },
   'claude-code': {
@@ -209,7 +209,7 @@ window.pushDispatch = item => { latest = item; emit?.(item); };`,
     const permBtn = dialog.getByRole('button', { name: '权限' });
     await expect(modelBtn).toContainText('GPT-5.4');
     await expect(effortBtn).toContainText('高');
-    await expect(permBtn).toContainText('完全权限');
+    await expect(permBtn).toContainText('完全访问权限');
     await page.waitForTimeout(160);
     await mkdir('.cache', { recursive: true });
     await page.screenshot({ path: resolve('.cache/dispatch-confirm-desktop.png') });

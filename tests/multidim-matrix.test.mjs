@@ -717,7 +717,12 @@ test('维度4：前端 Playwright 多维度联动矩阵（切 Harness + 切多 P
           models: [{ id: 'gpt-5', label: 'GPT-5', resolved: null, thinkingOptionIds: ['low', 'high'] }],
           defaultModel: { id: 'gpt-5', label: 'GPT-5', resolved: null },
           thinkingOptions: [{ id: 'low', label: 'Low' }, { id: 'high', label: 'High' }], defaultThinkingOptionId: 'high',
-          permissionModes: [{ id: 'agent', label: '自动审批', dangerous: false }], defaultPermissionModeId: 'agent', configOptions: [], error: null,
+          permissionModes: [
+            { id: 'read-only', label: 'Read-only', dangerous: false },
+            { id: 'workspace-write', label: 'Workspace access', dangerous: false },
+            { id: 'agent', label: 'Auto review', dangerous: false },
+            { id: 'agent-full-access', label: 'Full access', dangerous: true },
+          ], defaultPermissionModeId: 'agent', configOptions: [], error: null,
         },
         'claude-code': {
           models: [
@@ -740,7 +745,7 @@ test('维度4：前端 Playwright 多维度联动矩阵（切 Harness + 切多 P
       };
 
       const sessions = {
-        s1: { harness: 'codex', model: 'gpt-5', thinking: 'high', permission: 'agent', usage: { contextUsedTokens: 80_000, contextWindowTokens: 200_000, totalTokens: 90_000 } },
+        s1: { harness: 'codex', model: 'gpt-5', thinking: 'high', permission: 'read-only', usage: { contextUsedTokens: 80_000, contextWindowTokens: 200_000, totalTokens: 90_000 } },
         s2: { harness: 'dsh', model: null, thinking: null, permission: null, usage: null, nativeProvider: 'baidu-oneapi', nativeModel: 'GLM-5.3-Flash' },
       };
       const listeners = new Set();
@@ -795,7 +800,7 @@ test('维度4：前端 Playwright 多维度联动矩阵（切 Harness + 切多 P
           return stateOf(id);
         },
         selectThinking: async (id, thinking) => { sessions[id].thinking = thinking; return stateOf(id); },
-        selectPermission: async (id, permission) => { sessions[id].permission = permission; return stateOf(id); },
+        selectPermission: async (id, permission) => { window.__pickedPermission = sessions[id].permission = permission; return stateOf(id); },
         selectConfig: async id => stateOf(id),
         usage: async id => sessions[id].usage,
         quota: async id => {
@@ -839,6 +844,21 @@ test('维度4：前端 Playwright 多维度联动矩阵（切 Harness + 切多 P
     await expect(quotaBtn).toContainText('5 小时 70%');
     await expect(page.getByRole('button', { name: /上下文已用 40%/ })).toBeVisible();
     await expect(modelBtn).toContainText('GPT-5');
+
+    // 旧只读会话不自动提权，切换时只提供 Codex 客户端的三档。
+    const permissionBtn = page.getByRole('button', { name: '权限模式' });
+    await expect(permissionBtn).toHaveText('只读');
+    await permissionBtn.click();
+    await expect(page.locator('.hp-menu .hp-option-name')).toHaveText(['请求批准', '帮我批准', '完全访问权限']);
+    assert.equal(await page.evaluate(() => window.__pickedPermission), undefined);
+    for (const [name, id] of [['请求批准', 'workspace-write'], ['完全访问权限', 'agent-full-access'], ['帮我批准', 'agent']]) {
+      await page.getByRole('menuitemradio', { name: new RegExp('^' + name) }).click();
+      await expect(permissionBtn).toHaveText(name);
+      assert.equal(await page.evaluate(() => window.__pickedPermission), id);
+      await permissionBtn.click();
+      await expect(page.getByRole('menuitemradio', { checked: true })).toContainText(name);
+    }
+    await permissionBtn.click();
 
     // 2. 切到 Claude Code：旧上下文环消失，额度切为 Claude 5 小时 90%，模型切为 Sonnet 4.6
     await harnessBtn.click();
