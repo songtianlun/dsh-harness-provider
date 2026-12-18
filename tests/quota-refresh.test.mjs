@@ -578,3 +578,33 @@ test('手机宽度下 DSH 原生权限保留文字，额度按钮只留数值', 
   assert.equal(await shown('#balance .hp-chip'), '余额 ¥94.17');
  } finally { await browser.close(); }
 });
+
+test('WorkBuddy 旧档位提示重选，零倍率选项提交实际模型 ID', async () => {
+ const browser = await chromium.launch({ headless: true });
+ try {
+  const page = await browser.newPage({ viewport: { width: 390, height: 420 } });
+  page.setDefaultTimeout(3000);
+  await page.setContent('<div id="root" style="position:fixed;right:24px;bottom:24px"></div>');
+  await page.addScriptTag({ content: await clientBundle() });
+  await page.evaluate(() => {
+   const { createElement, createRoot, HarnessModel, styles, zh } = window.HarnessProvider;
+   document.head.append(Object.assign(document.createElement('style'), { textContent: styles }));
+   const state = { harness: 'workbuddy', model: 'balanced-model', configs: {} };
+   const models = [{ id: 'flash-free', label: 'Flash', billingLabel: '0.00×' }];
+   createRoot(document.querySelector('#root')).render(createElement(HarnessModel, {
+    sessionId: 's', t: key => zh[key], useSessions: pick => pick({ byId: {} }), subscribe: () => () => {},
+    read: async () => state, models: async () => ({ models, defaultModel: models[0], thinkingOptions: [] }),
+    selectModel: async (_, model) => { window.selected = model; return { ...state, model }; },
+   }));
+  });
+  const trigger = page.locator('.hp-chip');
+  await trigger.click();
+  await page.locator('.hp-cell').first().click();
+  assert.deepEqual(await page.locator('.hp-option-name').allTextContents(), ['Flash']);
+  assert.equal(await trigger.innerText(), '请重新选择模型');
+  assert.equal(await page.locator('.hp-option-billing').innerText(), '0.00×');
+  await page.getByRole('menuitemradio').click();
+  assert.equal(await page.evaluate(() => window.selected), 'flash-free');
+  assert.equal(await trigger.innerText(), 'Flash');
+ } finally { await browser.close(); }
+});

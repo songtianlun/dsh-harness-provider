@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { test } from 'node:test';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AcpAdapter } from '../dist/acp-adapter.js';
@@ -38,13 +38,66 @@ function gateway(requests) {
   });
 }
 
-test('WorkBuddy 内置检测、系统说明及只读启动', () => {
+const product = {
+  authentication: { type: 'custom-token', attributes: { token: 'local-test' } },
+  agents: [{ name: 'cli', tools: ['Read', 'Write', 'Glob', 'Grep'], tags: ['cli', 'default', 'model:craft'], instructions: 'test', description: 'test', modelTags: ['craft'],
+    models: ['auto', 'max-model', 'flash-sg', 'flash', 'astra'] }],
+  applicationName: 'workbuddy-ai', dataFolderName: '.workbuddy-ai', productName: 'WorkBuddy AI',
+  models: [
+    { id: 'auto', name: 'Fast', credits: 'x0.15', isDefault: true },
+    { id: 'max-model', name: 'Max', credits: 'x1.33 credits' },
+    { id: 'flash-sg', name: 'Flash', credits: 'x0.11' },
+    { id: 'flash', name: 'Flash', credits: 'x0.00' },
+    { id: 'astra', name: 'Astra', credits: 'x4.34' },
+  ],
+  modelPromotions: [{ enabled: true, kind: 'discount', modelIds: ['flash'], discount: { discountedCredits: '0x', factor: 0 },
+    schedule: { validFrom: '2020-01-01T00:00:00Z', validUntil: '2100-01-01T00:00:00Z' } }],
+  modelTiers: [{ enabled: true, accessMode: 'paywall', badge: { label: 'Pro Only' }, modelIds: ['astra'] }],
+};
+async function snapshot(dir, data = product, name = 'desktop') {
+  const path = join(dir, 'product-snapshots', 'acc-product-config-v3-' + name + '.json');
+  await mkdir(join(dir, 'product-snapshots'), { recursive: true });
+  await writeFile(path, JSON.stringify(data));
+  return path;
+}
+
+test('WorkBuddy 只使用桌面产品与配置，隔离 shell 中的 CodeBuddy 配置', async t => {
   assert.ok(BUILTIN_EXTERNAL_HARNESSES.includes('workbuddy'));
   assert.equal(CUSTOM_HARNESS_ID_PATTERN.test('workbuddy'), false);
   assert.equal(profiles.workbuddyProfile(undefined, { WORKBUDDY_BIN: '/missing/workbuddy' }).isInstalled(), false);
-  const profile = profiles.workbuddyProfile(undefined, { WORKBUDDY_BIN: process.execPath });
-  assert.equal(profile.isInstalled(), true);
-  const { args } = profile.spawn({ WORKBUDDY_BIN: process.execPath, DSH_DISCUSSION_READ_ONLY: '1' }, '仅系统说明');
+  const home = await mkdtemp(join(tmpdir(), 'wb-product-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const dir = join(home, '.workbuddy-ai');
+  const raw = { HOME: home, DSH_DISCUSSION_READ_ONLY: '1', CODEBUDDY_CONFIG_DIR: '/wrong',
+    CODEBUDDY_BASE_URL: 'https://invalid.example', CODEBUDDY_API_KEY: 'wrong', CODEBUDDY_MODEL: 'balanced-model',
+    ACC_PRODUCT_CONFIG_PATH: '/wrong', ACC_PRODUCT_CONFIG_V3: 'wrong' };
+  const profile = profiles.workbuddyProfile();
+  await snapshot(dir, { ...product, applicationName: 'codebuddy' }, 'other');
+  await snapshot(dir, { ...product, agents: [{ name: 'cli', models: ['balanced-model'] }], models: [{ id: 'balanced-model', name: 'Balanced' }] }, 'fallback');
+  assert.throws(() => profile.spawn(raw), /WorkBuddy/);
+  const path = await snapshot(dir);
+  const wrong = { ...raw, WORKBUDDY_BIN: process.execPath };
+  assert.equal(profiles.workbuddyProfile(undefined, wrong).isInstalled(), false);
+  assert.throws(() => profile.spawn(wrong), /WorkBuddy/);
+  const { args, env, nativeModels } = profile.spawn(raw, '仅系统说明');
+  assert.equal(env.ACC_PRODUCT_CONFIG_PATH, path);
+  assert.equal(env.CODEBUDDY_CONFIG_DIR, dir);
+  assert.equal(env.WORKBUDDY_CONFIG_DIR, dir);
+  assert.equal(env.CODEBUDDY_PROJECT_CONFIG_DIR, '.workbuddy-ai');
+  assert.equal(env.CODEBUDDY_HOST, 'workbuddy-desktop');
+  for (const key of ['CODEBUDDY_MODEL', 'CODEBUDDY_BASE_URL', 'CODEBUDDY_API_KEY', 'ACC_PRODUCT_CONFIG_V3']) assert.equal(env[key], undefined);
+  const models = [...product.models, { id: 'balanced-model', name: 'Balanced' }].map(m => ({ ref: { id: m.id }, label: m.name, resolvedModelLabel: m.credits }));
+  assert.deepEqual(nativeModels(models).map(m => [m.ref.id, m.billingLabel, m.resolvedModelLabel]), [
+    ['auto', '0.15×', undefined], ['max-model', '1.33×', undefined], ['flash', '0.00×', undefined], ['astra', 'Pro Only · 4.34×', undefined],
+  ]);
+  const expired = structuredClone(product);
+  expired.modelPromotions[0].schedule.validUntil = '2021-01-01T00:00:00Z';
+  await snapshot(dir, expired);
+  const next = profile.spawn({ WORKBUDDY_CONFIG_DIR: dir });
+  assert.deepEqual(next.nativeModels(models).map(m => m.ref.id), ['auto', 'max-model', 'flash-sg', 'astra']);
+  await rename(join(dir, 'product-snapshots'), join(dir, 'cache'));
+  await snapshot(dir, { ...product, agents: [{ name: 'cli', models: ['fast-model'] }] }, 'bad');
+  assert.equal(profile.spawn(raw).env.ACC_PRODUCT_CONFIG_PATH, path.replace('product-snapshots', 'cache'));
   assert.ok(args.includes('--acp'));
   assert.equal(args[args.indexOf('--permission-mode') + 1], 'plan');
   assert.match(args[args.indexOf('--append-system-prompt') + 1], /仅系统说明/);
@@ -67,7 +120,7 @@ test('WorkBuddy 网关校验凭据，转发工具历史、推理强度、流式�
     { role: 'tool', tool_call_id: 'a', content: '内容' },
   ], tools: [{ type: 'function', function: { name: 'read', parameters: { type: 'object' } } }] });
   assert.equal((await fetch(url, { method: 'POST', body })).status, 401);
-  const reply = await fetch(url, { method: 'POST', body, headers: { authorization: 'Bearer ' + env.CODEBUDDY_API_KEY } });
+  const reply = await fetch(url, { method: 'POST', body, headers: { authorization: 'Bearer ' + first.env.CODEBUDDY_API_KEY } });
   assert.equal(reply.status, 200);
   assert.match(await reply.text(), /本机回复.*\n[\s\S]*"total_tokens":19[\s\S]*\[DONE\]/);
   assert.equal(requests[0].reasoningEffort, 'high');
@@ -76,7 +129,7 @@ test('WorkBuddy 网关校验凭据，转发工具历史、推理强度、流式�
   assert.equal(seen[0].contextWindowTokens, 64000);
   assert.equal(other.length, 0);
   first.cleanup();
-  const headers = { 'x-api-key': env.CODEBUDDY_API_KEY };
+  const headers = { 'x-api-key': first.env.CODEBUDDY_API_KEY };
   const late = await fetch(url, { method: 'POST', body, headers });
   await late.text();
   assert.equal(seen.length, 1);
@@ -84,16 +137,29 @@ test('WorkBuddy 网关校验凭据，转发工具历史、推理强度、流式�
   assert.equal(bad.status, 400);
 });
 
-test('真实 WorkBuddy：原生目录、外部模型、关闭再恢复轮次一致', { skip: !process.env.WORKBUDDY_TEST_BIN, timeout: 60000 }, async t => {
+test('真实 WorkBuddy：原生目录、外部模型、关闭再恢复轮次一致', { skip: !process.env.WORKBUDDY_TEST_BIN, timeout: 120000 }, async t => {
   const cwd = await mkdtemp(join(tmpdir(), 'dsh-workbuddy-'));
-  await mkdir(join(cwd, '.workbuddy'));
-  await writeFile(join(cwd, '.workbuddy/settings.json'), JSON.stringify({ env: { CODEBUDDY_BASE_URL: 'http://127.0.0.1:1' } }));
+  const dir = join(cwd, '.workbuddy-ai');
+  await mkdir(dir);
+  await writeFile(join(cwd, '.workbuddy-ai/settings.json'), JSON.stringify({ env: { CODEBUDDY_BASE_URL: 'http://127.0.0.1:1' } }));
   const environment = { HOME: cwd, PATH: process.env.PATH, WORKBUDDY_BIN: process.env.WORKBUDDY_TEST_BIN };
   const requests = [];
   const profile = profiles.workbuddyProfile(undefined, environment, gateway(requests));
   const adapter = new AcpAdapter({ profile, environment });
   t.after(async () => { await adapter.close(); await rm(cwd, { recursive: true, force: true, maxRetries: 3 }); });
   const input = { cwd, permissionModeId: 'default', instructions: 'DSH-仅系统说明', model, thinkingOptionId: thinking };
+  const noProduct = await adapter.inspect({ cwd });
+  assert.deepEqual(noProduct.catalog?.models.map(m => m.ref.id), [model.id]);
+  await snapshot(dir);
+  const inspection = await adapter.inspect({ cwd });
+  assert.deepEqual(inspection.catalog?.models.filter(m => !m.ref.id.startsWith('dsh~')).map(m => m.ref.id), ['auto', 'max-model', 'flash', 'astra']);
+  const native = value(await adapter.open({ kind: 'create', cwd, permissionModeId: 'default' }));
+  assert.equal(native.initialState.effectiveModel.id, 'auto');
+  value(await native.execute({ type: 'model.select', model: { id: 'flash' } }));
+  assert.equal(native.initialState.effectiveModel.id, 'flash');
+  assert.equal(native.inspect().catalog.models.find(m => m.ref.id === 'flash').billingLabel, '0.00×');
+  assert.equal((await native.execute({ type: 'model.select', model: { id: 'balanced-model' } })).ok, false);
+  await native.close();
   const session = value(await adapter.open({ kind: 'create', ...input }));
   assert.ok(session.inspect().catalog.models.some(m => !m.ref.id.startsWith('dsh~')));
   assert.equal(session.initialState.effectiveModel.id, model.id);

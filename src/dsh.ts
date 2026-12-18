@@ -2179,7 +2179,7 @@ export class HarnessService extends TypertRemoteService {
           : metadata.statuses.get(name) ?? metadata.statuses.get(name.replace(/\[\d+[km]\]$/i, ''))
             ?? (binding.harness === 'ducc' || binding.harness === 'ducx' ? { status: 'gray' as const } : undefined);
         return { id: model.ref.id, label: model.label, resolved: model.resolvedModelLabel ?? null, thinkingOptionIds: model.supportedThinkingOptionIds ?? null,
-          ...(multiplier !== undefined ? { billingMultiplier: multiplier } : {}), ...(status ? { modelStatus: status } : {}) };
+          ...(model.billingLabel ? { billingLabel: model.billingLabel } : {}), ...(multiplier !== undefined ? { billingMultiplier: multiplier } : {}), ...(status ? { modelStatus: status } : {}) };
       }),
       defaultModel: defaultId !== undefined ? { id: defaultId, label: fallback?.label ?? defaultId, resolved: fallback?.resolvedModelLabel ?? null } : null,
       thinkingOptions: catalog.thinkingOptions.map(option => ({ id: option.id, label: option.label })),

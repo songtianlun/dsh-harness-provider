@@ -105,7 +105,7 @@ const zh = {
   retry: '重试', locked: '团队队友、旧版委派或受控会话不支持切换 Harness', teammatePermission: '团队队友不支持切换权限，请在设置的派发默认设置中配置', switchBusy: '请先等待当前请求或恢复完成后再切换 Harness',
   recovery: '上次请求结果未确认，已暂停发送以避免重复执行。', loading: '加载中', reloading: '插件正在重载，正在自动恢复…',
   teamMode: '启用智能体团队协作', teamModeInfo: '关于智能体团队协作', teamModeHint: '通过共享任务板协调多个智能体的分工与进度，复杂任务表现更佳，token 开销也相应更高。', teamModeFailed: '无法确认智能体团队协作设置已保存，请重试：{message}',
-  menuModel: '模型', menuEffort: '强度', effortDefault: '默认', emptyModels: '没有可用模型', emptyEfforts: '当前模型不支持调整强度',
+  menuModel: '模型', menuEffort: '强度', effortDefault: '默认', emptyModels: '没有可用模型', reselectModel: '请重新选择模型', emptyEfforts: '当前模型不支持调整强度',
   modelRates: '模型计费倍率', billingMultiplier: '计费 {value}',
   'modelStatus.green': '正常', 'modelStatus.yellow': '繁忙', 'modelStatus.red': '不稳定', 'modelStatus.gray': '暂无繁忙度数据', modelStatusUpdated: '更新于 {value}',
   fastMode: '快速模式', collaborationMode: '协作模式', enabled: '开启', disabled: '关闭',
@@ -201,7 +201,7 @@ const en: Record<keyof typeof zh,string> = {
   retry:'Retry', locked:'Team teammates, legacy delegated sessions, and managed sessions cannot switch Harness.', teammatePermission:'Team teammates cannot switch permission; set it in Dispatch defaults in Settings.', switchBusy:'Wait for the current request or recovery to finish before switching Harness.',
   recovery:'The previous request was not confirmed. Sending is paused to avoid duplicate execution.', loading:'Loading', reloading:'Plugin is reloading, recovering…',
   teamMode:'Enable agent teamwork', teamModeInfo:'About agent teamwork', teamModeHint:'Coordinate work and progress across agents with a shared task board for better results on complex tasks, with correspondingly higher token costs.', teamModeFailed:'Could not confirm the agent teamwork setting was saved. Try again: {message}',
-  menuModel:'Model', menuEffort:'Effort', effortDefault:'Default', emptyModels:'No models available', emptyEfforts:'This model has no effort levels',
+  menuModel:'Model', menuEffort:'Effort', effortDefault:'Default', emptyModels:'No models available', reselectModel:'Select a model again', emptyEfforts:'This model has no effort levels',
   modelRates:'Model billing multipliers', billingMultiplier:'Billing {value}',
   'modelStatus.green':'Normal', 'modelStatus.yellow':'Busy', 'modelStatus.red':'Unstable', 'modelStatus.gray':'No health data', modelStatusUpdated:'Updated at {value}',
   fastMode:'Fast mode', collaborationMode:'Collaboration mode', enabled:'On', disabled:'Off',
@@ -552,6 +552,10 @@ function useRubberBand(deps: unknown[]) {
   }, deps);
   return ref;
 }
+function missingModelLabel(harness: string, id: string, catalog: Models | undefined, t: T) {
+  if (harness !== 'workbuddy' || id.startsWith('dsh~')) return id;
+  return catalog ? t('reselectModel') : t('loading');
+}
 function ModelStatusIndicator({ status, t }: { status?: ModelStatus; t: T }) {
   if (!status) return null;
   const label = t(`modelStatus.${status.status}`);
@@ -752,7 +756,7 @@ function DispatchPick({ harness, pick, load, disabled, onChange, unset, defaultL
   const name = harnessLabel(harness, t);
   const model = catalog?.models.find(entry => entry.id === pick.model);
   const defaultWord = defaultLabel ?? t('pickDefault');
-  const modelLabel = pick.model ? model?.label ?? pick.model : unset ?? defaultWord;
+  const modelLabel = pick.model ? model?.label ?? missingModelLabel(harness, pick.model, catalog, t) : unset ?? defaultWord;
   // Without a pick the session starts on the catalog's default, so its thinking levels and default level are the ones offered.
   const effective = model ?? catalog?.models.find(entry => entry.id === catalog.defaultModel?.id);
   const efforts = (catalog?.thinkingOptions ?? []).filter(option => !effective?.thinkingOptionIds || effective.thinkingOptionIds.includes(option.id));
@@ -793,7 +797,7 @@ function DispatchPick({ harness, pick, load, disabled, onChange, unset, defaultL
         <Option label={unset ?? defaultWord} hint={unset ? undefined : defaultModel} selected={!pick.model} onClick={() => choose({ ...pick, model: undefined })} />
         {catalog.models.map(entry => <Option key={entry.id} label={entry.label} hint={!['ducc', 'ducx'].includes(harness) && entry.resolved && entry.resolved !== entry.label ? entry.resolved : undefined} selected={entry.id === pick.model}
           status={<ModelStatusIndicator status={entry.modelStatus} t={t} />}
-          billing={entry.billingMultiplier != null ? t('billingMultiplier', { value: `${entry.billingMultiplier}×` }) : undefined}
+          billing={entry.billingLabel ?? (entry.billingMultiplier != null ? t('billingMultiplier', { value: `${entry.billingMultiplier}×` }) : undefined)}
           // A thinking level the newly picked model lacks is dropped rather than sent and rejected.
           onClick={() => choose({ model: entry.id, thinking: pick.thinking && (!entry.thinkingOptionIds || entry.thinkingOptionIds.includes(pick.thinking)) ? pick.thinking : undefined })} />)}
       </>}
@@ -1573,8 +1577,8 @@ export function DispatchConfirmOverlay({ subscribe, loadModels, answer, t }: Inj
           <ModalSelect label={t('menuModel')} disabled={busy} value={model}
             options={[
               { value: '', label: defaultModelLabel ? t('dispatchConfirmDefaultWith', { value: defaultModelLabel }) : t('dispatchConfirmDefault') },
-              ...(model && !models.some(entry => entry.id === model) ? [{ value: model, label: model }] : []),
-              ...models.map(entry => ({ value: entry.id, label: entry.label })),
+              ...(model && !selectedModel ? [{ value: model, label: missingModelLabel(harness, model, catalog, t) }] : []),
+              ...models.map(entry => ({ value: entry.id, label: entry.billingLabel ? entry.label + ' · ' + entry.billingLabel : entry.label })),
             ]}
             onChange={nextModel => {
               setModel(nextModel);
@@ -1876,7 +1880,7 @@ export function HarnessModel({ sessionId, locked, useSessions, read, models, sel
   const catalog = catalogState?.harness === state.harness ? catalogState.data : undefined;
   const modelEntry = catalog?.models.find(model => model.id === (state.model ?? catalog.defaultModel?.id));
   const shown = modelEntry ?? (state.model ? undefined : catalog?.defaultModel ?? undefined);
-  const modelLabel = state.model ? shown?.label ?? state.model : catalog ? shown?.label ?? t('defaultModel') : t('loading');
+  const modelLabel = state.model ? shown?.label ?? missingModelLabel(state.harness, state.model, catalog, t) : catalog ? shown?.label ?? t('defaultModel') : t('loading');
   const modelTitle = shown?.resolved && shown.resolved !== modelLabel ? `${modelLabel} (${shown.resolved})` : modelLabel;
   const triggerLabel = state.harness === 'pi' && !shown?.id.startsWith('dsh~') ? modelLabel.replace(/^[^/]+\//u, '') : modelLabel;
   const efforts = (catalog?.thinkingOptions ?? []).filter(option => !modelEntry?.thinkingOptionIds || modelEntry.thinkingOptionIds.includes(option.id));
@@ -1927,11 +1931,11 @@ export function HarnessModel({ sessionId, locked, useSessions, read, models, sel
           <div className="hp-separator" />
           {catalog?.error && <div className="hp-error"><span>{catalog.error}</span><button type="button" className="hp-retry" onClick={() => setReload(n => n + 1)}>{t('retry')}</button></div>}
           {catalog && !catalog.models.length && !catalog.error && <div className="hp-empty">{t('emptyModels')}</div>}
-          {state.model && catalog && !modelEntry && <Option label={state.model} selected onClick={() => {}} />}
+          {state.model && catalog && !modelEntry && modelLabel === state.model && <Option label={state.model} selected onClick={() => {}} />}
           {catalog?.models.map(model => <Option key={model.id} label={model.label}
             hint={(model.id.startsWith('dsh~') || !['ducc', 'ducx'].includes(state.harness)) && model.resolved !== model.label ? model.resolved ?? undefined : undefined}
             status={<ModelStatusIndicator status={model.modelStatus} t={t} />}
-            billing={model.billingMultiplier != null ? t('billingMultiplier', { value: `${model.billingMultiplier}×` }) : undefined}
+            billing={model.billingLabel ?? (model.billingMultiplier != null ? t('billingMultiplier', { value: `${model.billingMultiplier}×` }) : undefined)}
             selected={model.id === (state.model ?? catalog.defaultModel?.id)}
             onClick={() => { if (model.id !== state.model) void choose(() => selectModel(sessionId, model.id)); else close(); }} />)}
         </>}

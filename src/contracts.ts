@@ -57,7 +57,7 @@ export type NativeSessionRef = z.infer<typeof nativeSessionRefSchema>;
 export interface NativeTurnRef { harnessId: HarnessId; nativeSessionId: string; nativeTurnKey: string; formatVersion: 1 }
 
 export interface HarnessThinkingOption { id: HarnessThinkingOptionId; label: string }
-export interface HarnessModel { ref: HarnessModelRef; label: string; resolvedModelLabel?: string; supportedThinkingOptionIds?: HarnessThinkingOptionId[]; defaultThinkingOptionId?: HarnessThinkingOptionId }
+export interface HarnessModel { billingLabel?: string; ref: HarnessModelRef; label: string; resolvedModelLabel?: string; supportedThinkingOptionIds?: HarnessThinkingOptionId[]; defaultThinkingOptionId?: HarnessThinkingOptionId }
 export type HarnessConfigValue = string | boolean;
 export interface HarnessConfigOption {
   id: string; label: string; description?: string; currentValue: HarnessConfigValue;

@@ -73,7 +73,7 @@ export const directoriesRequest = address.extend({ path: z.string().min(1).max(4
 export const directoriesSchema = z.object({ path: z.string(), parent: z.string().nullable(), entries: z.array(z.object({ name: z.string(), path: z.string() })), truncated: z.boolean() });
 export const modelsSchema = z.object({
   models: z.array(z.object({ id: z.string(), label: z.string(), resolved: z.string().nullable(), thinkingOptionIds: z.array(z.string()).nullable(),
-    billingMultiplier: z.number().finite().nonnegative().nullable().optional(), modelStatus: modelStatusSchema.optional() })),
+    billingLabel: z.string().optional(), billingMultiplier: z.number().finite().nonnegative().nullable().optional(), modelStatus: modelStatusSchema.optional() })),
   /** What the Harness runs when no model is picked here: its own CLI configuration. */
   defaultModel: z.object({ id: z.string(), label: z.string(), resolved: z.string().nullable() }).nullable(),
   thinkingOptions: z.array(z.object({ id: z.string(), label: z.string() })),

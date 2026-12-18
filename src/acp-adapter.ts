@@ -49,7 +49,7 @@ export interface AcpProfile {
    * The agent program; throws a HarnessError-like `{ code, message }` when its executable is missing. A session's process
    * gets the Host's session instructions for agents that only take them at launch (Codex's developer instructions).
    */
-  spawn(environment: NodeJS.ProcessEnv, instructions?: string, usage?: (delta: HostUsage) => void): { command: string; args: string[]; env: NodeJS.ProcessEnv; cleanup?: () => void };
+  spawn(environment: NodeJS.ProcessEnv, instructions?: string, usage?: (delta: HostUsage) => void): { command: string; args: string[]; env: NodeJS.ProcessEnv; cleanup?: () => void; nativeModels?: NativeModels };
   /** A provider namespace the agent prepends to DSH gateway model ids. */
   externalModelPrefix?: string;
   /** The standard fork method copies the head, but this agent ignores historical fork boundaries. */
@@ -179,6 +179,7 @@ interface CompoundModels {
   defaultVariant: Map<string, string>;
   parts: Map<string, { model: string; thinking?: string }>;
 }
+type NativeModels = (models: HarnessModelCatalog['models'], current?: string) => HarnessModelCatalog['models'];
 interface Catalogs {
   catalog: HarnessModelCatalog; permissionModes?: HarnessPermissionModeCatalog;
   modelConfigId?: string; thinkingConfigId?: string; modeConfigId?: string;
@@ -204,7 +205,7 @@ const isSelect = (option: acp.SessionConfigOption): option is SelectOption => op
 const selectOptions = (option: acp.SessionConfigOption): acp.SessionConfigSelectOption[] =>
   isSelect(option) ? option.options.flatMap(entry => 'group' in entry ? entry.options : [entry]) : [];
 /** Model, thought-level and mode selectors of the session; per-model effort support comes from the `models` extension. */
-export function catalogsOf(opened: Opened, additional: HarnessModelCatalog = { models: [], thinkingOptions: [] }, thinkingSelection?: string, splitModelEfforts = false, externalModelPrefix?: string): Catalogs {
+export function catalogsOf(opened: Opened, additional: HarnessModelCatalog = { models: [], thinkingOptions: [] }, thinkingSelection?: string, splitModelEfforts = false, externalModelPrefix?: string, nativeModels?: NativeModels): Catalogs {
   const modelId = (value: string) => externalModelPrefix && value.startsWith(`${externalModelPrefix}dsh~`) ? value.slice(externalModelPrefix.length) : value;
   const options = opened.configOptions ?? [];
   const model = options.filter(isSelect).find(option => option.category === 'model');
@@ -289,6 +290,7 @@ export function catalogsOf(opened: Opened, additional: HarnessModelCatalog = { m
     }));
     defaultModel = model ? modelId(recommended(model) ?? model.currentValue) : undefined;
     currentModel = model ? modelId(model.currentValue) : undefined;
+    if (nativeModels) models = nativeModels(models, currentModel);
     const external = currentModel && additional.models.find(entry => entry.ref.id === currentModel);
     defaultThinking = external ? external.defaultThinkingOptionId : thinking ? recommended(thinking) ?? thinking.currentValue : undefined;
     currentThinking = external ? thinkingSelection && external.supportedThinkingOptionIds?.includes(harnessThinkingOptionIdSchema.parse(thinkingSelection))
@@ -407,12 +409,12 @@ class AcpProcess {
   initialized!: acp.InitializeResponse;
   private closing?: Promise<void>;
   private live = true;
-  private constructor(private readonly child: ChildProcess, private readonly connection: ClientConnection, private readonly exited: Promise<void>, protocolVersion: 1 | 2) {
+  private constructor(private readonly child: ChildProcess, private readonly connection: ClientConnection, private readonly exited: Promise<void>, protocolVersion: 1 | 2, readonly nativeModels?: NativeModels) {
     this.agent = connection.agent;
     this.protocolVersion = protocolVersion;
   }
   static async connect(profile: AcpProfile, environment: NodeJS.ProcessEnv, cwd: string, handlers: Handlers, instructions?: string): Promise<AcpProcess> {
-    const { command, args, env, cleanup } = profile.spawn(environment, instructions, handlers.usage);
+    const { command, args, env, cleanup, nativeModels } = profile.spawn(environment, instructions, handlers.usage);
     // stderr is not a protocol channel and may carry prompt text or credentials; it is discarded unless debugging asks for it.
     let child: ChildProcess;
     try { child = spawn(command, args, { cwd, env, stdio: ['pipe', 'pipe', limitsOf(profile).stderr ? 'inherit' : 'pipe'], windowsHide: true, detached: process.platform !== 'win32' }); }
@@ -472,7 +474,7 @@ class AcpProcess {
       })
       .onRequest('elicitation/create', async ({ params, signal }) => await handlers.elicitation(params as unknown as acp.CreateElicitationRequest, signal) as never);
     const connection = v2 ? appV2.connect({ ...stream, readable }) as unknown as ClientConnection : app.connect({ ...stream, readable });
-    const process_ = new AcpProcess(child, connection, exited, v2 ? 2 : 1);
+    const process_ = new AcpProcess(child, connection, exited, v2 ? 2 : 1, nativeModels);
     process_.requestTimeoutMs = () => limitsOf(profile).requestTimeoutMs;
     void Promise.race([process_.connection.closed, exited]).then(() => { if (process_.live) { process_.live = false; handlers.fault(new Error(`${profile.harnessId} agent exited`)); } });
     try {
@@ -1090,7 +1092,7 @@ class AcpSession implements HarnessSession {
       }
       opened = withPermissionModes(profile, opened, input.discussion);
       await models.apply(opened, sessionId);
-      const rawCatalogs = catalogsOf(opened, options.additionalCatalog, input.thinkingOptionId, kind === 'antigravity', profile.externalModelPrefix);
+      const rawCatalogs = catalogsOf(opened, options.additionalCatalog, input.thinkingOptionId, kind === 'antigravity', profile.externalModelPrefix, process_.nativeModels);
       const catalogs = kind === 'antigravity' ? withAntigravityPermission(rawCatalogs, bypass) : rawCatalogs;
       const responseCommands = record(opened).availableCommands;
       const skills = (Array.isArray(responseCommands) ? responseCommands as acp.AvailableCommand[] : await waitFor(() => commands, 3_000)) ?? [];
@@ -1123,6 +1125,9 @@ class AcpSession implements HarnessSession {
         }
       }
       const external = this.#additionalCatalog.models.some(model => model.ref.id === input.model?.id);
+      if (profile.kind === 'workbuddy' && requestedModel && !external && !this.#catalogs.catalog.models.some(m => modelValue(m.ref) === requestedModel)) {
+        throw new Error('该模型不在 WorkBuddy 当前目录中，请重新选择模型。');
+      }
       if (requestedModel && this.#catalogs.modelConfigId && requestedModel !== this.#catalogs.currentModel && !(input.model?.id.startsWith('dsh~') && (profile.kind ?? profile.harnessId) === 'codex')) await this.#setConfig(this.#catalogs.modelConfigId, requestedModel);
       if (!external && requestedThinking && this.#catalogs.thinkingConfigId && requestedThinking !== this.#catalogs.currentThinking && this.#catalogs.catalog.thinkingOptions.some(option => option.id === requestedThinking)) await this.#setConfig(this.#catalogs.thinkingConfigId, requestedThinking);
     }
@@ -1346,7 +1351,7 @@ class AcpSession implements HarnessSession {
   #configChanged(options: acp.SessionConfigOption[]): void {
     const isAntigravity = (this.#profile.kind ?? this.#profile.harnessId) === 'antigravity';
     const configOptions = this.#profile.permissionModes ? options.filter(option => option.category !== 'mode') : options;
-    const rawCatalogs = catalogsOf({ configOptions, ...(this.#modes ? { modes: this.#modes } : {}), ...(this.#models ? { models: this.#models } : {}) } as Opened, this.#additionalCatalog, this.#requestedThinking ?? this.#state.effectiveThinkingOptionId, isAntigravity, this.#profile.externalModelPrefix);
+    const rawCatalogs = catalogsOf({ configOptions, ...(this.#modes ? { modes: this.#modes } : {}), ...(this.#models ? { models: this.#models } : {}) } as Opened, this.#additionalCatalog, this.#requestedThinking ?? this.#state.effectiveThinkingOptionId, isAntigravity, this.#profile.externalModelPrefix, this.#process.nativeModels);
     const catalogs = this.#catalogs = isAntigravity ? withAntigravityPermission(rawCatalogs, this.#bypassPermissions) : rawCatalogs;
     this.capabilities = capabilitiesOf(this.#process.initialized.agentCapabilities, catalogs, this.#profile);
     const { effectiveModel: _model, resolvedModelLabel: _label, effectiveThinkingOptionId: _thinking, availableThinkingOptions: _options,
@@ -2058,7 +2063,7 @@ export class AcpAdapter implements HarnessAdapter {
       try {
         return await this.#probe(input.cwd ?? process.cwd(), async (process_, opened): Promise<HarnessInspection> => {
           const isAntigravity = (this.#options.profile.kind ?? this.#options.profile.harnessId) === 'antigravity';
-          const rawCatalogs = catalogsOf(opened, await this.#options.profile.modelCatalog?.(), undefined, isAntigravity, this.#options.profile.externalModelPrefix);
+          const rawCatalogs = catalogsOf(opened, await this.#options.profile.modelCatalog?.(), undefined, isAntigravity, this.#options.profile.externalModelPrefix, process_.nativeModels);
           const catalogs = isAntigravity ? withAntigravityPermission(rawCatalogs) : rawCatalogs;
           return { status: 'ready', catalog: catalogs.catalog, ...(catalogs.permissionModes ? { permissionModes: catalogs.permissionModes } : {}),
             capabilities: capabilitiesOf(process_.initialized.agentCapabilities, catalogs, this.#options.profile) };

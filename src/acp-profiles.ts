@@ -22,6 +22,7 @@ import type { AcpLimits, AcpProfile } from './acp-adapter.js';
 import { fetchOneApiQuota, type OneApiCredentials } from './oneapi-quota.js';
 import type { ComateModels } from './comate-models.js';
 import { opencodeConfig, OPENCODE_RELAY } from './opencode-config.js';
+import { workbuddyCommand, workbuddyRuntime } from './workbuddy.js';
 import { readAccount } from './pi-account-usage.mjs';
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -334,14 +335,13 @@ export function antigravityProfile(settings: SettingsSource = defaultSettings, e
 }
 
 // WorkBuddy Desktop ships the lite bundle only. Its CLI starts stdio ACP through the serve strategy.
-const workbuddyDesktop = '/Applications/WorkBuddy AI.app/Contents/Resources/app.asar.unpacked/cli/bin/codebuddy';
 export function workbuddyProfile(settings: SettingsSource = defaultSettings, environment = process.env, dshModels?: ClaudeDshModels): AcpProfile {
-  const command = (env: NodeJS.ProcessEnv) => env.WORKBUDDY_BIN?.trim() || workbuddyDesktop;
   return {
     harnessId: 'workbuddy', kind: 'workbuddy', forkAtTurn: false, showThoughts: true, limits: limitsOf(settings),
     isInstalled: () => {
       const env = withUserShellEnvironment({ ...environment });
-      return isCommandInstalled(command(env), env);
+      const bin = workbuddyCommand(env);
+      return !!bin && isCommandInstalled(bin, env);
     },
     ...(dshModels ? {
       modelCatalog: () => dshModels.catalog(),
@@ -349,39 +349,36 @@ export function workbuddyProfile(settings: SettingsSource = defaultSettings, env
         if (!isDshModel(model)) return {};
         const gateway = await dshModels.piEnvironment(model!.id, thinking);
         return {
-          CODEBUDDY_BASE_URL: gateway.DSH_PI_GATEWAY_URL + '/v1', CODEBUDDY_API_KEY: gateway.DSH_PI_GATEWAY_TOKEN,
-          CODEBUDDY_MODEL: model!.id, CODEBUDDY_SMALL_FAST_MODEL: model!.id, CODEBUDDY_BIG_SLOW_MODEL: model!.id,
-          CODEBUDDY_DISABLE_CUSTOM_MODELS_FILE: '1', CODEBUDDY_AUTH_TOKEN: '',
+          DSH_WORKBUDDY_URL: gateway.DSH_PI_GATEWAY_URL, DSH_WORKBUDDY_TOKEN: gateway.DSH_PI_GATEWAY_TOKEN, DSH_WORKBUDDY_MODEL: model!.id,
           ...(gateway.DSH_PI_CONTEXT_WINDOW ? { DSH_WORKBUDDY_CONTEXT: gateway.DSH_PI_CONTEXT_WINDOW } : {}),
         };
       },
       close: () => dshModels.close(),
     } : {}),
     spawn: (raw, instructions, usage) => {
-      const { DSH_WORKBUDDY_CONTEXT: context, DSH_PERMISSION_MODE: mode, DSH_DISCUSSION_READ_ONLY: discussion, ...env } = withNodeOnPath(withUserShellEnvironment({ ...raw }));
-      const bin = command(env);
+      const { DSH_WORKBUDDY_URL: url, DSH_WORKBUDDY_TOKEN: token, DSH_WORKBUDDY_MODEL: model, DSH_WORKBUDDY_CONTEXT: context,
+        DSH_PERMISSION_MODE: mode, DSH_DISCUSSION_READ_ONLY: discussion, ...env } = withNodeOnPath(withUserShellEnvironment({ ...raw }));
+      const bin = workbuddyCommand(env);
+      if (!bin) throw Object.assign(new Error('请将 WORKBUDDY_BIN 指向 WorkBuddy AI 内置 CLI。'), { code: 'notInstalled' });
       const args = ['--serve', '--host', '127.0.0.1', '--port', '0', '--auth', 'password', '--acp', '--acp-transport', 'stdio',
         '--permission-mode', discussion ? 'plan' : mode === 'fullAccess' ? 'default' : mode ?? 'default',
         '--append-system-prompt', interactionInstructions + '\n\n' + feedbackOf(settings()) + (instructions ?? '')];
       if (discussion) args.push('--tools', 'Read,Glob,Grep', '--strict-mcp-config');
-      const external = raw.CODEBUDDY_MODEL?.startsWith('dsh~') && raw.CODEBUDDY_BASE_URL && raw.CODEBUDDY_MODEL;
+      const external = model?.startsWith('dsh~') && url && token && model;
+      const nativeModels = workbuddyRuntime(env, !!external);
       const observer = external && usage ? dshModels?.observeChat(Number(context), usage) : undefined;
       if (external) {
         args.push('--model', external, '--setting-sources', 'none');
-        if (observer) env.CODEBUDDY_BASE_URL = raw.CODEBUDDY_BASE_URL!.replace('/v1', '/workbuddy/' + observer.id + '/v1');
         if (context) args.push('--autocompact', context);
-        env.CODEBUDDY_API_KEY_HELPER_DISABLED = '1';
-      }
-      if (bin.endsWith('/app.asar.unpacked/cli/bin/codebuddy')) {
-        env.CODEBUDDY_FORCE_LITE_WB_BUNDLE = '1';
-        env.DISABLE_AUTOUPDATER = '1';
-        env.CODEBUDDY_PROJECT_CONFIG_DIR = env.WORKBUDDY_DATA_FOLDER_NAME || '.workbuddy';
-        env.CODEBUDDY_CONFIG_DIR = env.WORKBUDDY_CONFIG_DIR || (env.HOME ? join(env.HOME, env.CODEBUDDY_PROJECT_CONFIG_DIR) : env.CODEBUDDY_CONFIG_DIR);
-        env.WORKBUDDY_CONFIG_DIR = env.CODEBUDDY_CONFIG_DIR;
+        Object.assign(env, {
+          CODEBUDDY_BASE_URL: url + (observer ? '/workbuddy/' + observer.id : '') + '/v1', CODEBUDDY_API_KEY: token,
+          CODEBUDDY_MODEL: external, CODEBUDDY_SMALL_FAST_MODEL: external, CODEBUDDY_BIG_SLOW_MODEL: external,
+          CODEBUDDY_DISABLE_CUSTOM_MODELS_FILE: '1', CODEBUDDY_AUTH_TOKEN: '', CODEBUDDY_API_KEY_HELPER_DISABLED: '1',
+        });
       }
       env.CODEBUDDY_GATEWAY_PASSWORD = randomBytes(32).toString('hex');
       env.CODEBUDDY_SESSION_HISTORY_CLEANUP = '0';
-      return { command: bin, args, cleanup: observer?.cleanup, env: withLoopbackNoProxy(env) };
+      return { command: bin, args, nativeModels, cleanup: observer?.cleanup, env: withLoopbackNoProxy(env) };
     },
   };
 }
