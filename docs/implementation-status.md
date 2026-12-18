@@ -1,5 +1,12 @@
 # Harness 能力补齐
 
+## 兼容 DSH 0.3.0-rc.4（2026-12-18，插件 0.2.14）
+
+- 9 个 DSH peer 追加精确版本 `0.3.0-rc.4`，仍拒绝 rc.5。桌面版内置的 Cordis `4.2.1` 和 Schemastery `3.20.1` 已在支持范围内。新断言在旧清单上失败（rc.4 被拒、4.2.1 缺失），更新后 8 项清单测试通过。
+- 安装目录的升级指南没有 `v0.3.0-rc.3` 目录，即 rc.3→rc.4 没有记录破坏性变更。在 rc.4 安装包里实际加载核对了宿主侧的全部值导入（cordis `Context`；dsh-agent `agentEvents`、`installModelSelection`；dsh-session `SessionId`、`SessionLogOffset`、`SessionSeq`、`buildForkSeed`；dsh-llm `ToolCallId`、`createMessage`、`createSystemMessage`、`createUserMessage`；dsh-typert-protocol `TypertRemoteService`、`RemoteError`；dsh-brand `brandString`；dsh-tools `defineTool`；schemastery 默认导出），客户端 inject 列表的 9 个包都保留 `./client` 导出。
+- macOS 桌面版内置 rc.4 CLI 在隔离 Web Profile 中离线安装成功，无需版本豁免。桌面版当前会话中 `npm run dev:reload` 后 `list_bundles` 不再报 `incompatible-version`，但启动时被跳过的 bundle 不会因 HMR 自动进入组合树，需在插件管理器中关闭再启用该 bundle，`include:harness-plugin` 才显示 active；之后 `harness_models` 返回各 Harness 的模型列表（reclaude 报账号暂不可用，属外部服务）。
+- 本地 0.2.2-rc.5 开发依赖下 `npm run check` 在类型检查阶段失败（32 个错误，均为参考仓库类型落后），本次未改源码。单独构建成功，全量测试 485 项 401 通过、82 失败、1 取消、1 跳过；用 `git stash` 在改动前的清单上重跑基线为 484 项 400 通过、82 失败、1 取消、1 跳过，失败用例名集合完全一致。82 个失败均为环境问题：27 个宿主 UI 组件库含 `.css` 无法在测试中打包（另有 8 个由此导致 `window.HarnessProvider` 未定义），检查点和 worktree 夹具的 `git merge-tree --write-tree` 失败，1 个参考仓库缺少 `dsh-session-persistence-sqlite`，1 个超时。未重跑 rc.3 记录中的本地模型夹具 Codex 两轮对话与工作目录面板核对。
+
 ## 兼容 DSH 0.3.0-rc.3（2026-12-17，插件 0.2.13）
 
 - 9 个 DSH peer 追加精确版本 `0.3.0-rc.3`，仍拒绝 rc.4。新断言在旧清单上失败，更新后 7 项清单测试通过。
@@ -772,4 +779,3 @@ Codex app-server 初始化现在声明标准及扩展 MCP 表单能力。MCP 工
 - 旧源码上两项测试都失败（二次编码、`session/agent-busy`）；分别在构建产物中去掉 `selectModelByUser` 拦截和 pre-step 检查，对应断言失败。
 - 全量 469 项：除 `tests/quota-live.test.mjs` 一个直接调用 `watchQuota` 的夹具改名为 `loadedAgent` 外，失败集合与改动前一致（62 项）。类型检查错误与改动前相同。
 - 置灰补充：`tests/quota-refresh.test.mjs` 新增队友权限芯片禁用用例；两个测试的假 `slots` 补了 `entries`、`subscribe`。全量失败集合仍与改动前一致，类型检查无新增错误。隔离宿主（用户会话副本、Web 端、1440 宽、深浅主题）中核对：外部队友页的“Full access”和“Antigravity”、原生子智能体页的“Full access”和“Native DSH”均置灰且带提示，模型选择器可用，Lead 页不受影响，无控制台报错。未核对窄屏（探针在窄屏下点不到收起的侧栏）和中文界面。
-

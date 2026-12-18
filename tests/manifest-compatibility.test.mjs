@@ -31,12 +31,13 @@ test('plugin peers accept DSH 0.2.2-rc.2, rc.3 and rc.5 but reject the untested 
   assert.equal(evaluatePluginCompatibility(manifest, {}, '0.2.2-rc.5'), undefined);
 });
 
-test('plugin peers accept DSH 0.3.0-rc.1 through rc.3 but reject the untested rc.4', async () => {
+test('plugin peers accept DSH 0.3.0-rc.1 through rc.4 but reject the untested rc.5', async () => {
   const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
   assert.equal(evaluatePluginCompatibility(manifest, {}, '0.3.0-rc.1'), undefined);
   assert.equal(evaluatePluginCompatibility(manifest, {}, '0.3.0-rc.2'), undefined);
   assert.equal(evaluatePluginCompatibility(manifest, {}, '0.3.0-rc.3'), undefined);
-  assert.ok(evaluatePluginCompatibility(manifest, {}, '0.3.0-rc.4'));
+  assert.equal(evaluatePluginCompatibility(manifest, {}, '0.3.0-rc.4'), undefined);
+  assert.ok(evaluatePluginCompatibility(manifest, {}, '0.3.0-rc.5'));
 });
 
 test('plugin peers include the Cordis and Schemastery versions bundled with DSH 0.2.2-rc.5', async () => {
@@ -49,6 +50,12 @@ test('plugin peers include the Cordis and Schemastery versions bundled with DSH 
   const { peerDependencies } = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
   assert.ok(peerDependencies['@deepseek-ai/cordis'].split(' || ').includes('4.2.0'));
   assert.ok(peerDependencies['@deepseek-ai/schemastery'].split(' || ').includes('3.20.0'));
+});
+
+test('plugin peers include the Cordis and Schemastery versions bundled with DSH 0.3.0-rc.4', async () => {
+  const { peerDependencies } = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
+  assert.ok(peerDependencies['@deepseek-ai/cordis'].split(' || ').includes('4.2.1'));
+  assert.ok(peerDependencies['@deepseek-ai/schemastery'].split(' || ').includes('3.20.1'));
 });
 
 // DSH routes a linked plugin's imports to its own packages only for names the plugin declares as peers.
