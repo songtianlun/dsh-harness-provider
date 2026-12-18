@@ -144,11 +144,12 @@ Codex / Claude Code 会话点输入栏的 **+**（或输入 `/link`），在“�
 
 macOS 默认识别 `/Applications/WorkBuddy AI.app`。其他安装位置可用 `WORKBUDDY_BIN` 指向该应用内置的 `app.asar.unpacked/cli/bin/codebuddy`。这个文件名和 `CODEBUDDY_*` 是 WorkBuddy 内置 CLI 的接口。独立安装的 CodeBuddy 不支持作为入口。已用 WorkBuddy AI 5.12.5 内置 CLI 2.181.0 验证。
 
-- 首次使用原生模型前请打开 WorkBuddy AI 并登录。插件从 `WORKBUDDY_CONFIG_DIR` 或 `~/.workbuddy-ai` 读取桌面产品快照，优先使用 `product-snapshots`，其次使用经过校验的 `cache`。无有效快照时只提供已配置的 DSH 外部模型，否则提示打开桌面应用。旧版 `~/.workbuddy` 历史文件不会自动迁移。
+- 首次使用原生模型时，先打开 WorkBuddy AI 并登录，再在 DSH 输入栏的模型菜单点击 **登录 WorkBuddy**，在浏览器中完成独立授权。桌面登录不能代替这一步。授权后插件会启动新进程确认登录可恢复。授权过期时可在同一菜单重新授权。未授权时仍可手动选择 DSH 外部模型。
+- 原生 CLI 和它启动的工具使用配置目录下的 `dsh-cli-home` 作为独立的 `HOME`，由 CLI 自行保存授权。依赖 `~` 的工具配置可能与桌面环境不同。插件从 `WORKBUDDY_CONFIG_DIR` 或 `~/.workbuddy-ai` 读取桌面产品快照，优先使用 `product-snapshots`，其次使用经过校验的 `cache`。无有效快照时只提供已配置的 DSH 外部模型，否则提示打开桌面应用。旧版 `~/.workbuddy` 历史文件不会自动迁移。
 - 模型名称、倍率、限时活动和套餐标记使用桌面配置，套餐权限由 WorkBuddy 校验。选中项跟随当前 DSH 会话，未指定时使用 ACP 返回的默认模型。旧版已选模型不在当前目录时需要重新选择。
 - 插件通过 `--serve --acp --acp-transport stdio` 启动，附带的 HTTP 服务只绑定 `127.0.0.1` 随机端口并启用密码认证。系统说明由 `--append-system-prompt` 传入。
 - 可选原生模型和 DSH 外部模型。外部模型通过本机 Chat Completions 网关调用，推理强度、用量和上下文窗口使用 DSH 模型信息。选择外部模型时显示对应服务商的额度。
-- 使用原生模型时，输入栏显示 WorkBuddy 剩余积分，点击查看总积分、已用积分及账号返回的套餐或重置时间。每轮结束后刷新，页面每 60 秒同步。需保持 WorkBuddy AI 桌面端运行并登录，插件通过本机 `python3` 调用应用内置的 `workbuddy_ipc` 客户端。无法查询时隐藏入口，余额为零时显示 0 积分。
+- 使用原生模型时，输入栏显示 WorkBuddy 桌面账号的剩余积分，建议独立授权时使用同一账号，点击查看总积分、已用积分及账号返回的套餐或重置时间。每轮结束后刷新，页面每 60 秒同步。需保持 WorkBuddy AI 桌面端运行并登录，插件通过本机 `python3` 调用应用内置的 `workbuddy_ipc` 客户端。无法查询时隐藏入口，余额为零时显示 0 积分。
 - 默认使用原生 `default` 审批。只读讨论使用 `plan`，工具限于 Read、Glob、Grep，禁用额外 MCP 工具。托管会话使用 `fullAccess`。
 - 运行真实 CLI 回归用例时设置 `WORKBUDDY_TEST_BIN` 为上述入口路径。测试使用临时目录和模拟模型。
 

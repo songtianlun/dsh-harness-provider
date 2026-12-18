@@ -290,6 +290,7 @@ export interface HarnessAdapter {
   listPlugins?(input: { cwd: string }): Promise<HarnessPlugin[]>;
   /** Fresh, bounded quota read for the current native authentication: plan windows as a snapshot, or a balance view; null when unavailable. */
   inspectAccount?(): Promise<HarnessAccountSnapshot | Quota | null>;
+  loginWorkbuddy?(): Promise<void>;
   open(input: OpenSessionInput): Promise<HarnessResult<HarnessSession>>;
   close(): Promise<void>;
 }

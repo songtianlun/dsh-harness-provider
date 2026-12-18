@@ -631,11 +631,41 @@ test('WorkBuddy 额度入口展示剩余积分与套餐，零余额与不限额�
   assert.match(await button.innerText(), /20.25\s*积分/);
   const dialog = page.getByRole('dialog');
   const detail = await dialog.innerText();
-  for (const value of ['积分余额', '4.75', '25', 'WorkBuddy', 'Pro']) assert.ok(detail.includes(value), detail);
+  for (const value of ['积分余额', '4.75', '25', 'WorkBuddy 桌面账号', 'Pro']) assert.ok(detail.includes(value), detail);
   assert.doesNotMatch(detail, /[$¥%]/);
   await page.evaluate(() => window.renderCredits(0));
   await button.filter({ hasText: /^0\s*积分/ }).waitFor();
   await page.evaluate(() => window.renderCredits(null, window.HarnessProvider.en));
   await button.filter({ hasText: 'Unlimited' }).waitFor();
+ } finally { await browser.close(); }
+});
+
+test('WorkBuddy 独立授权仅在点击后启动，等待期间禁用，成功后刷新模型', async () => {
+ const browser = await chromium.launch({ headless: true });
+ try {
+  const page = await browser.newPage({ viewport: { width: 390, height: 420 } });
+  page.setDefaultTimeout(3000);
+  await page.setContent('<div id="root" style="position:fixed;right:24px;bottom:24px"></div>');
+  await page.addScriptTag({ content: await clientBundle() });
+  await page.evaluate(() => {
+   const { createElement, createRoot, HarnessModel, styles, zh } = window.HarnessProvider;
+   document.head.append(Object.assign(document.createElement('style'), { textContent: styles }));
+   const flash = { id:'flash', label:'Flash' };
+   window.calls = 0;
+   createRoot(document.querySelector('#root')).render(createElement(HarnessModel, {
+    sessionId: 's', t: key => zh[key], useSessions: pick => pick({ byId: {} }), subscribe: () => () => {},
+    read: async () => ({ harness: 'workbuddy', configs: {} }),
+    models: async () => window.done ? { models:[flash], defaultModel:flash, thinkingOptions:[] }
+      : { models:[flash, {id:'dsh~test', label:'DSH'}], defaultModel:null, thinkingOptions:[] },
+    loginWorkbuddy: () => new Promise(resolve => { window.calls++; window.finish = () => { window.done = true; resolve(); }; }),
+   }));
+  });
+  await page.locator('.hp-chip').click();
+  assert.equal(await page.evaluate(() => window.calls), 0);
+  await page.getByRole('menuitem', { name: '登录 WorkBuddy' }).click();
+  assert.ok(await page.getByRole('menuitem', { name: /等待.*授权/ }).isDisabled());
+  await page.evaluate(() => window.finish());
+  await page.locator('.hp-chip').filter({ hasText: 'Flash' }).waitFor();
+  assert.equal(await page.evaluate(() => window.calls), 1);
  } finally { await browser.close(); }
 });

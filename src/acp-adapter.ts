@@ -1,3 +1,4 @@
+import { homedir } from 'node:os';
 import { isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 /**
@@ -132,8 +133,9 @@ const record = (value: unknown): Record<string, unknown> => typeof value === 'ob
 const text = (value: unknown, max = 500): string | undefined => typeof value === 'string' && value.trim() ? value.trim().slice(0, max) : undefined;
 const error = (code: HarnessError['code'], message: string, retryable = false): HarnessError => ({ code, message, retryable });
 const failed = <T>(code: HarnessError['code'], message: string, retryable = false): HarnessResult<T> => ({ ok: false, error: error(code, message, retryable) });
-function toError(cause: unknown, fallback: string): HarnessError {
+function toError(cause: unknown, fallback: string, workbuddy = false): HarnessError {
   if (cause instanceof RequestError) {
+    if (workbuddy && cause.code === -32000) return error('authenticationRequired', '请在模型菜单中点击「登录 WorkBuddy」，并在浏览器中完成独立授权。', true);
     const detail = cause.data === undefined ? '' : ` ${JSON.stringify(cause.data).slice(0, 500)}`;
     const code = cause.code === -32000 ? 'authenticationRequired' : cause.code === -32601 ? 'unsupported' : 'nativeFailure';
     return error(code, `${cause.message || fallback}${detail}`, cause.code === -32000);
@@ -1428,7 +1430,7 @@ class AcpSession implements HarnessSession {
           if (active.v2MessageId && active.v2SeenMessages?.has(active.v2MessageId) && active.v2Idle) this.#finishV2(active, active.v2Idle);
         }
       }, cause => {
-        const failure = toError(cause, 'Turn failed');
+        const failure = toError(cause, 'Turn failed', this.#profile.kind === 'workbuddy' && !this.#state.effectiveModel?.id.startsWith('dsh~'));
         if (this.#closedClaudeQuery(failure)) return;
         if (failure.code === 'authenticationRequired') this.#authChanged({ kind: 'none', label: '未登录' });
         this.#finish(active, active.cancelled ? { status: 'cancelled', reason: 'Cancelled by user' } : { status: 'failed', error: failure });
@@ -2061,15 +2063,16 @@ export class AcpAdapter implements HarnessAdapter {
     return this.#track(async () => {
       const startedAt = Date.now();
       try {
-        return await this.#probe(input.cwd ?? process.cwd(), async (process_, opened): Promise<HarnessInspection> => {
+        return await this.#probe(input.cwd ?? process.cwd(), async (process_, opened, _commands, fallback): Promise<HarnessInspection> => {
           const isAntigravity = (this.#options.profile.kind ?? this.#options.profile.harnessId) === 'antigravity';
           const rawCatalogs = catalogsOf(opened, await this.#options.profile.modelCatalog?.(), undefined, isAntigravity, this.#options.profile.externalModelPrefix, process_.nativeModels);
           const catalogs = isAntigravity ? withAntigravityPermission(rawCatalogs) : rawCatalogs;
+          if (fallback && this.#options.profile.kind === 'workbuddy') delete catalogs.catalog.defaultModel;
           return { status: 'ready', catalog: catalogs.catalog, ...(catalogs.permissionModes ? { permissionModes: catalogs.permissionModes } : {}),
             capabilities: capabilitiesOf(process_.initialized.agentCapabilities, catalogs, this.#options.profile) };
         });
       } catch (cause) {
-        const failure = toError(cause, 'Harness could not start');
+        const failure = toError(cause, 'Harness could not start', this.#options.profile.kind === 'workbuddy');
         return { status: failure.code === 'notInstalled' ? 'notInstalled' : failure.code === 'authenticationRequired' ? 'unavailable' : 'error', error: { ...failure, durationMs: Date.now() - startedAt } };
       }
     });
@@ -2093,6 +2096,26 @@ export class AcpAdapter implements HarnessAdapter {
     if (this.#closing || !this.#options.profile.inspectAccount) return Promise.resolve(null);
     return this.#track(() => this.#options.profile.inspectAccount!().catch(() => null));
   }
+  #login?: Promise<void>;
+  #loginProcess?: AcpProcess;
+  loginWorkbuddy(): Promise<void> {
+    const { profile, environment } = this.#options;
+    if (this.#closing || profile.kind !== 'workbuddy') return Promise.reject(new Error('无法启动 WorkBuddy 登录'));
+    return this.#login ??= this.#track(async () => {
+      const cwd = homedir();
+      const agent = this.#loginProcess = await AcpProcess.connect(profile, environment, cwd, IDLE_HANDLERS);
+      try {
+        if (this.#closing || !agent.initialized.authMethods?.some(method => method.id === 'external')) throw new Error('当前 WorkBuddy 不支持独立登录');
+        await request(agent, 'authenticate', { methodId: 'external' }, 180_000)
+          .catch(() => { throw new Error('WorkBuddy 授权未完成，请重试并在浏览器中确认。'); });
+      } finally {
+        this.#loginProcess = undefined;
+        await agent.close();
+      }
+      // A successful callback alone does not prove that the next CLI can restore the login.
+      await this.#probeModel(cwd, async () => {}).catch(() => { throw new Error('WorkBuddy 新进程无法恢复登录，请重试。'); });
+    }).finally(() => { this.#login = undefined; });
+  }
   async open(input: OpenSessionInput): Promise<HarnessResult<HarnessSession>> {
     if (this.#closing) return failed('invalidState', 'Harness adapter is closing');
     if (input.kind === 'resume' && (!nativeSessionRefSchema.safeParse(input.nativeRef).success || input.nativeRef.harnessId !== this.harnessId)) return failed('invalidRequest', 'Native session belongs to another Harness');
@@ -2103,7 +2126,7 @@ export class AcpAdapter implements HarnessAdapter {
       catch (cause) {
         // Like the probe: a CLI with no login of its own still runs on the first DSH model its catalog offers, which the
         // menu already shows as the default; the Host then records that model on the binding.
-        if (toError(cause, '').code !== 'authenticationRequired' || input.model) throw cause;
+        if (this.#options.profile.kind === 'workbuddy' || toError(cause, '').code !== 'authenticationRequired' || input.model) throw cause;
         const fallback = (await this.#options.profile.modelCatalog?.())?.models[0];
         if (!fallback) throw cause;
         const { thinkingOptionId, ...rest } = input;
@@ -2112,10 +2135,11 @@ export class AcpAdapter implements HarnessAdapter {
       if (this.#closing) { await session.close(); return failed('invalidState', 'Harness adapter is closing'); }
       this.#sessions.add(session);
       return { ok: true, value: session };
-    } catch (cause) { return { ok: false, error: toError(cause, 'Harness session could not open') }; }
+    } catch (cause) { return { ok: false, error: toError(cause, 'Harness session could not open', this.#options.profile.kind === 'workbuddy' && !input.model?.id.startsWith('dsh~')) }; }
   }
   close(): Promise<void> {
     return this.#closing ??= (async () => {
+      await this.#loginProcess?.close();
       await Promise.allSettled([...this.#pending]);
       const results = await Promise.allSettled([...this.#sessions].map(session => session.close()));
       this.#sessions.clear();
@@ -2124,7 +2148,7 @@ export class AcpAdapter implements HarnessAdapter {
       if (failures.length) throw new AggregateError(failures, 'Harness session cleanup failed');
     })();
   }
-  async #probe<T>(cwd: string, work: (process_: AcpProcess, opened: acp.NewSessionResponse, commands: { value?: acp.AvailableCommand[] }) => Promise<T>): Promise<T> {
+  async #probe<T>(cwd: string, work: (process_: AcpProcess, opened: acp.NewSessionResponse, commands: { value?: acp.AvailableCommand[] }, fallback?: boolean) => Promise<T>): Promise<T> {
     try { return await this.#probeModel(cwd, work); }
     catch (cause) {
       if (toError(cause, '').code !== 'authenticationRequired') throw cause;
@@ -2133,7 +2157,7 @@ export class AcpAdapter implements HarnessAdapter {
       return this.#probeModel(cwd, work, model);
     }
   }
-  async #probeModel<T>(cwd: string, work: (process_: AcpProcess, opened: acp.NewSessionResponse, commands: { value?: acp.AvailableCommand[] }) => Promise<T>, model?: HarnessModelRef): Promise<T> {
+  async #probeModel<T>(cwd: string, work: (process_: AcpProcess, opened: acp.NewSessionResponse, commands: { value?: acp.AvailableCommand[] }, fallback?: boolean) => Promise<T>, model?: HarnessModelRef): Promise<T> {
     if (this.#closing) throw error('invalidState', 'Harness adapter is closing');
     const models = pendingModels(this.#options.profile);
     const commands: { value?: acp.AvailableCommand[] } = {};
@@ -2144,7 +2168,7 @@ export class AcpAdapter implements HarnessAdapter {
       const meta = this.#options.profile.sessionMeta?.('create', undefined, undefined, modelEnvironment);
       const opened = withPermissionModes(this.#options.profile, await request<acp.NewSessionResponse>(process_, 'session/new', { cwd, mcpServers: [], ...(meta ? { _meta: meta } : {}) }));
       if (commands.value === undefined && Array.isArray(record(opened).availableCommands)) commands.value = record(opened).availableCommands as acp.AvailableCommand[];
-      try { await models.apply(opened, opened.sessionId); return await work(process_, opened, commands); }
+      try { await models.apply(opened, opened.sessionId); return await work(process_, opened, commands, !!model); }
       finally { await request(process_, this.#options.profile.deletesProbes ? 'session/delete' : 'session/close', { sessionId: opened.sessionId }, 2_000).catch(() => {}); }
     } finally { await process_.close(); }
   }

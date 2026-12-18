@@ -1,8 +1,8 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { z } from 'zod';
 import { creditQuotaSchema, type HarnessModel } from './contracts.js';
 
@@ -66,7 +66,7 @@ function rate(value?: string) {
 
 function workbuddyPaths(env: NodeJS.ProcessEnv) {
   const folder = env.WORKBUDDY_DATA_FOLDER_NAME?.trim() || '.workbuddy-ai';
-  return { folder, dir: env.WORKBUDDY_CONFIG_DIR?.trim() || join(env.HOME || homedir(), folder) };
+  return { folder, dir: resolve(env.WORKBUDDY_CONFIG_DIR?.trim() || join(env.HOME || homedir(), folder)) };
 }
 
 export function workbuddyRuntime(env: NodeJS.ProcessEnv, external: boolean) {
@@ -80,6 +80,13 @@ export function workbuddyRuntime(env: NodeJS.ProcessEnv, external: boolean) {
     CODEBUDDY_HOST: 'workbuddy-desktop', CODEBUDDY_PLUGIN_BACKGROUND_MANAGEMENT: '0', DISABLE_AUTOUPDATER: '1',
     ...(snapshot ? { ACC_PRODUCT_CONFIG_PATH: snapshot.path } : {}),
   });
+  // The CLI stores auth under HOME independently of WORKBUDDY_CONFIG_DIR. Never reauthenticate the desktop account.
+  if (!external) {
+    env.HOME = join(dir, 'dsh-cli-home');
+    mkdirSync(env.HOME, { recursive: true, mode: 0o700 });
+    if (!lstatSync(env.HOME).isDirectory()) throw new Error('WorkBuddy 独立登录目录不能是符号链接。');
+    if (process.platform === 'win32') env.USERPROFILE = env.HOME;
+  }
   const product = snapshot?.product;
   return (models: HarnessModel[], current?: string): HarnessModel[] => {
     if (!product) return [];

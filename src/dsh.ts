@@ -2063,6 +2063,29 @@ export class HarnessService extends TypertRemoteService {
     return binding;
   }
 
+  async loginWorkbuddy(raw: unknown) {
+    const { sessionId } = address.parse(raw);
+    const binding = await this.bindings.read(sessionId);
+    if (binding?.harness !== 'workbuddy') throw new Error('请先选择 WorkBuddy');
+    const adapter = this.requireAdapter(binding.harness);
+    if (!adapter.loginWorkbuddy) throw new Error('当前 WorkBuddy 不支持独立登录');
+    if (this.hasPendingRequest(await this.loadedAgent(sessionId)) || this.liveOf(sessionId)?.session.hasBackgroundTasks?.()) throw new Error('请等待当前请求和后台任务结束');
+    await adapter.loginWorkbuddy();
+    this.accountStatuses.delete('workbuddy');
+    for (const key of this.catalogs.keys()) if (key.startsWith('workbuddy\0')) this.catalogs.delete(key);
+    this.harnessQuotas.get('workbuddy')?.reset();
+    return this.bindings.serial(sessionId, async () => {
+      const live = this.liveOf(sessionId);
+      const current = await this.bindings.read(sessionId);
+      if (live?.session.harnessId === 'workbuddy' && current?.harness === 'workbuddy' && !isDshModel(current.model)
+        && !current.pending && !live.session.hasBackgroundTasks?.() && !this.hasPendingRequest(await this.loadedAgent(sessionId))) {
+        await live.session.close();
+        this.runner.live.delete(sessionId);
+      }
+      return null;
+    });
+  }
+
   async models(raw: unknown) {
     const { sessionId } = modelsRequest.parse(raw);
     return this.modelsView(sessionId);

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { test } from 'node:test';
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AcpAdapter } from '../dist/acp-adapter.js';
@@ -298,4 +298,63 @@ def connect(client_id, client_kind):
     { kind: 'credits', source: 'workbuddy', total: 90, used: 32, remaining: 58, resetsAt: reset, plan: null });
   assert.equal((await read({ limitNum: -1, credit: 3 }, true)).remaining, null);
   assert.equal(await read({ limitNum: 100, credit: 'bad' }, true), null);
+});
+
+test('WorkBuddy 独立授权须主动触发，合并重复请求并由新进程确认持久化', async t => {
+  const cwd = await mkdtemp(join(tmpdir(), 'wb-login-'));
+  const dir = join(cwd, '.workbuddy-ai');
+  await snapshot(dir);
+  const environment = { HOME: cwd, PATH: process.env.PATH };
+  const profile = profiles.workbuddyProfile(undefined, environment, gateway([]));
+  const spawn = profile.spawn;
+  let persist = false;
+  profile.spawn = raw => {
+    const { env } = spawn(raw);
+    return { command: process.execPath, env: { ...env, PERSIST: String(persist) }, args: ['-e', `
+      const fs = require('node:fs'), path = require('node:path');
+      const file = path.join(process.env.HOME, 'test-auth');
+      require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+        const { id, method, params } = JSON.parse(line);
+        let result = {};
+        if (method === 'initialize') result = { protocolVersion: 1, agentCapabilities: {}, authMethods: [{ id: 'external', name: 'WorkBuddy' }] };
+        if (method === 'authenticate') {
+          if (params.methodId !== 'external') process.exit(1);
+          if (process.env.PERSIST === 'true') fs.appendFileSync(file, 'login');
+        }
+        if (method === 'session/new') {
+          if (!fs.existsSync(file) && !process.env.CODEBUDDY_MODEL)
+            return console.log(JSON.stringify({ jsonrpc:'2.0', id, error:{ code:-32000, message:'Authentication required' } }));
+          result = { sessionId:'test', configOptions:[], availableCommands:[] };
+        }
+        console.log(JSON.stringify({ jsonrpc:'2.0', id, result }));
+      });
+    `] };
+  };
+  const adapter = new AcpAdapter({ profile, environment });
+  t.after(async () => { await adapter.close(); await rm(cwd, { recursive:true, force:true }); });
+  const input = { kind: 'create', cwd };
+  const blocked = await adapter.open(input);
+  assert.equal(blocked.error?.code, 'authenticationRequired');
+  assert.match(blocked.error.message, /登录 WorkBuddy/);
+  const catalog = (await adapter.inspect({ cwd })).catalog;
+  assert.deepEqual(catalog.models.map(m => m.ref.id), [model.id]);
+  assert.equal(catalog.defaultModel, undefined);
+  await value(await adapter.open({ ...input, model })).close();
+  await assert.rejects(adapter.loginWorkbuddy(), /未保存|恢复/);
+  persist = true;
+  await Promise.all([adapter.loginWorkbuddy(), adapter.loginWorkbuddy()]);
+  assert.equal(await readFile(join(dir, 'dsh-cli-home', 'test-auth'), 'utf8'), 'login');
+  await assert.rejects(readFile(join(cwd, 'test-auth')), { code: 'ENOENT' });
+  await adapter.close();
+  const restarted = new AcpAdapter({ profile, environment });
+  try { await value(await restarted.open(input)).close(); } finally { await restarted.close(); }
+});
+
+test('WorkBuddy 拒绝把独立登录目录重定向到桌面主目录', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'wb-link-'));
+  t.after(() => rm(home, { recursive:true, force:true }));
+  const dir = join(home, '.workbuddy-ai');
+  await snapshot(dir);
+  await symlink(home, join(dir, 'dsh-cli-home'), 'dir');
+  assert.throws(() => profiles.workbuddyProfile().spawn({ HOME: home }), /独立登录目录/);
 });

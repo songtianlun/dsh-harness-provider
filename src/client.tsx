@@ -72,6 +72,7 @@ type Api = {
   models(request: {sessionId: string; harness?: Exclude<State['harness'], 'dsh'>; workspaceId?: string}): Promise<RemoteResult<Models>>;
   workspaces(request: {sessionId: string}): Promise<RemoteResult<Workspaces>>;
   fork?(request: {sideChat?: boolean; sessionId: string; atSeq?: number; workspaceId?: string; scope?: 'all' | 'turn'; harness?: State['harness']}): Promise<RemoteResult<{sessionId: string}>>;
+  loginWorkbuddy(request: {sessionId: string}): Promise<RemoteResult<null>>;
   selectModel(request: {sessionId: string; model: string}): Promise<RemoteResult<State>>;
   selectThinking(request: {sessionId: string; thinking: string}): Promise<RemoteResult<State>>;
   selectPermission(request: {sessionId: string; permission: string}): Promise<RemoteResult<State>>;
@@ -105,6 +106,7 @@ const zh = {
   retry: '重试', locked: '团队队友、旧版委派或受控会话不支持切换 Harness', teammatePermission: '团队队友不支持切换权限，请在设置的派发默认设置中配置', switchBusy: '请先等待当前请求或恢复完成后再切换 Harness',
   recovery: '上次请求结果未确认，已暂停发送以避免重复执行。', loading: '加载中', reloading: '插件正在重载，正在自动恢复…',
   teamMode: '启用智能体团队协作', teamModeInfo: '关于智能体团队协作', teamModeHint: '通过共享任务板协调多个智能体的分工与进度，复杂任务表现更佳，token 开销也相应更高。', teamModeFailed: '无法确认智能体团队协作设置已保存，请重试：{message}',
+  wbDesktop: 'WorkBuddy 桌面账号', wbPick: '选择模型', wbLogin: '登录 WorkBuddy', wbWaiting: '等待浏览器授权…', wbRelogin: '重新授权 WorkBuddy', wbSuccess: 'WorkBuddy 已登录',
   menuModel: '模型', menuEffort: '强度', effortDefault: '默认', emptyModels: '没有可用模型', reselectModel: '请重新选择模型', emptyEfforts: '当前模型不支持调整强度',
   modelRates: '模型计费倍率', billingMultiplier: '计费 {value}',
   'modelStatus.green': '正常', 'modelStatus.yellow': '繁忙', 'modelStatus.red': '不稳定', 'modelStatus.gray': '暂无繁忙度数据', modelStatusUpdated: '更新于 {value}',
@@ -202,6 +204,7 @@ const en: Record<keyof typeof zh,string> = {
   retry:'Retry', locked:'Team teammates, legacy delegated sessions, and managed sessions cannot switch Harness.', teammatePermission:'Team teammates cannot switch permission; set it in Dispatch defaults in Settings.', switchBusy:'Wait for the current request or recovery to finish before switching Harness.',
   recovery:'The previous request was not confirmed. Sending is paused to avoid duplicate execution.', loading:'Loading', reloading:'Plugin is reloading, recovering…',
   teamMode:'Enable agent teamwork', teamModeInfo:'About agent teamwork', teamModeHint:'Coordinate work and progress across agents with a shared task board for better results on complex tasks, with correspondingly higher token costs.', teamModeFailed:'Could not confirm the agent teamwork setting was saved. Try again: {message}',
+  wbDesktop: 'WorkBuddy desktop account', wbPick: 'Choose a model', wbLogin: 'Sign in to WorkBuddy', wbWaiting: 'Waiting for browser approval…', wbRelogin: 'Reauthorize WorkBuddy', wbSuccess: 'Signed in to WorkBuddy',
   menuModel:'Model', menuEffort:'Effort', effortDefault:'Default', emptyModels:'No models available', reselectModel:'Select a model again', emptyEfforts:'This model has no effort levels',
   modelRates:'Model billing multipliers', billingMultiplier:'Billing {value}',
   'modelStatus.green':'Normal', 'modelStatus.yellow':'Busy', 'modelStatus.red':'Unstable', 'modelStatus.gray':'No health data', modelStatusUpdated:'Updated at {value}',
@@ -343,6 +346,7 @@ interface Injected {
   read(id: string): Promise<State>;
   select(id: string, harness: State['harness']): Promise<State>;
   models(id: string): Promise<Models>;
+  loginWorkbuddy(id: string): Promise<void>;
   selectModel(id: string, model: string): Promise<State>;
   selectThinking(id: string, thinking: string): Promise<State>;
   selectPermission(id: string, permission: string): Promise<State>;
@@ -1082,7 +1086,7 @@ function QuotaChip({ quota, t }: { quota: Quota | undefined; t: T }) {
   const sourceMeta = knownHarnessMeta.get(quota.source);
   const isBuiltinExternal = (BUILTIN_EXTERNAL_HARNESSES as readonly string[]).includes(quota.source);
   const isExternalSource = isBuiltinExternal || Boolean(sourceMeta && sourceMeta.kind !== 'dsh');
-  const sourceName = quota.kind === 'credits' ? 'WorkBuddy' : !isBuiltinExternal && sourceMeta && sourceMeta.kind !== 'dsh' ? sourceMeta.label : quota.source;
+  const sourceName = quota.kind === 'credits' ? t('wbDesktop') : !isBuiltinExternal && sourceMeta && sourceMeta.kind !== 'dsh' ? sourceMeta.label : quota.source;
   const foot = t('quotaSource', { source: 'plan' in quota && quota.plan ? `${sourceName} · ${quota.plan}` : sourceName,
     sync: isExternalSource && quota.kind !== 'credits' ? t('sync.turn') : t('sync.poll') });
   return <div ref={root} className="hp-anchor">
@@ -1852,13 +1856,15 @@ export function HarnessPermission({ sessionId, locked, useSessions, read, models
 }
 
 // ---- model seat (external Harness only): context ring + "model · effort" chip with the host's two-level menu ----
-export function HarnessModel({ sessionId, locked, useSessions, read, models, selectModel, selectThinking, selectConfig, setTeamMode, subscribe, t, ...runtime }: ModelProps) {
+export function HarnessModel({ sessionId, locked, useSessions, read, models, loginWorkbuddy, selectModel, selectThinking, selectConfig, setTeamMode, subscribe, t, ...runtime }: ModelProps) {
   // The host draws its Agent Team switch inside its own model menu, which external sessions replace; this row saves the
   // same selection. Like the host, a teammate (a subagent child) has no switch of its own.
   const team = (runtime as { useProjection?: (key: string) => unknown }).useProjection?.('agentTeam') as { enabled: boolean } | undefined;
   const teammate = useSessions(s => (s.byId[sessionId] as { origin?: string } | undefined)?.origin === 'subagent');
-  const [teamPending,setTeamPending] = useState(false);
   const [state,setState] = useState<State>();
+  const [login,setLogin] = useState<'waiting' | 'done'>();
+  useEffect(() => setLogin(undefined), [sessionId, state?.harness]);
+  const [teamPending,setTeamPending] = useState(false);
   const [catalogState,setCatalog] = useState<{ harness: State['harness']; data: Models }>();
   const [error,setError] = useState<string>();
   const [busy,setBusy] = useState(false);
@@ -1867,7 +1873,7 @@ export function HarnessModel({ sessionId, locked, useSessions, read, models, sel
   const [reload,setReload] = useState(0);
   const generation = useRef(0);
   const root = useRef<HTMLDivElement>(null);
-  const close = useCallback(() => { setOpen(false); setPane('root'); }, []);
+  const close = useCallback(() => { setLogin(value => value === 'done' ? undefined : value); setOpen(false); setPane('root'); }, []);
   useEffect(() => subscribe(() => setReload(n => n + 1)), [subscribe]);
   useEffect(() => { if (open) setReload(n => n + 1); }, [open]);
   useDismiss(open, close, root);
@@ -1895,9 +1901,11 @@ export function HarnessModel({ sessionId, locked, useSessions, read, models, sel
   const catalog = catalogState?.harness === state.harness ? catalogState.data : undefined;
   const modelEntry = catalog?.models.find(model => model.id === (state.model ?? catalog.defaultModel?.id));
   const shown = modelEntry ?? (state.model ? undefined : catalog?.defaultModel ?? undefined);
-  const modelLabel = state.model ? shown?.label ?? missingModelLabel(state.harness, state.model, catalog, t) : catalog ? shown?.label ?? t('defaultModel') : t('loading');
+  const needsLogin = state.harness === 'workbuddy' && catalog && !state.model?.startsWith('dsh~')
+    && (state.authStatus?.kind === 'none' || !catalog.defaultModel);
+  const modelLabel = needsLogin ? shown?.label ?? t('wbPick') : state.model ? shown?.label ?? missingModelLabel(state.harness, state.model, catalog, t) : catalog ? shown?.label ?? t('defaultModel') : t('loading');
   const modelTitle = shown?.resolved && shown.resolved !== modelLabel ? `${modelLabel} (${shown.resolved})` : modelLabel;
-  const triggerLabel = state.harness === 'pi' && !shown?.id.startsWith('dsh~') ? modelLabel.replace(/^[^/]+\//u, '') : modelLabel;
+  const triggerLabel = needsLogin ? t('wbLogin') : state.harness === 'pi' && !shown?.id.startsWith('dsh~') ? modelLabel.replace(/^[^/]+\//u, '') : modelLabel;
   const efforts = (catalog?.thinkingOptions ?? []).filter(option => !modelEntry?.thinkingOptionIds || modelEntry.thinkingOptionIds.includes(option.id));
   const effective = state.thinking ?? catalog?.defaultThinkingOptionId ?? null;
   const effortOption = efforts.find(option => option.id === effective);
@@ -1921,6 +1929,15 @@ export function HarnessModel({ sessionId, locked, useSessions, read, models, sel
       {open && <div className="hp-menu hp-menu-right" role="menu" aria-label={t('model')} aria-busy={!catalog}>
         {pane === 'root' && <>
           <Cell label={t('menuModel')} value={modelLabel} onClick={() => setPane('model')} />
+          {state.harness === 'workbuddy' && <button type="button" role="menuitem" className="hp-cell" disabled={disabled || !!login}
+            onClick={() => {
+              setLogin('waiting'); setError(undefined);
+              void loginWorkbuddy(sessionId).then(() => { setLogin('done'); setReload(n => n + 1); },
+                cause => { setLogin(undefined); setError(displayError(cause, t)); });
+            }}>
+            <span className="hp-cell-label" aria-live="polite">{t(login === 'waiting' ? 'wbWaiting' : login === 'done' ? 'wbSuccess'
+              : needsLogin || !catalog || state.model?.startsWith('dsh~') ? 'wbLogin' : 'wbRelogin')}</span>
+          </button>}
           {efforts.length > 0 && <Cell label={t('menuEffort')} value={effortText ?? ''} onClick={() => setPane('effort')} />}
           {configs.map(option => {
             const current = state.configs[option.id] ?? option.currentValue;
@@ -3671,6 +3688,7 @@ export async function apply(ctx: Context): Promise<void> {
       read:async id=>{ const next = await retryTransient(() => scope.remote.harness.state({sessionId:id})); paintEditedTurns(id, next); return next; },
       select:async (id,harness)=>{ const next = await value(scope.remote.harness.select({sessionId:id,harness})); (ctx.get('commandUi') as { directory?: { resetSession?: (sessionId: string) => void } } | undefined)?.directory?.resetSession?.(id); paintEditedTurns(id, next); return next; },
       models:id=>retryTransient(() => scope.remote.harness.models({sessionId:id})),
+      loginWorkbuddy:async id=>{ await value(scope.remote.harness.loginWorkbuddy({sessionId:id})); for (const listener of listeners) listener(); },
       selectModel:async(id,model)=>{ const next = await value(scope.remote.harness.selectModel({sessionId:id,model})); for (const listener of listeners) listener(); return next; },
       selectThinking:(id,thinking)=>value(scope.remote.harness.selectThinking({sessionId:id,thinking})),
       selectPermission:(id,permission)=>value(scope.remote.harness.selectPermission({sessionId:id,permission})),
