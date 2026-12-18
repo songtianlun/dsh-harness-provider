@@ -112,6 +112,7 @@ const zh = {
   'effort.off': '关闭', 'effort.auto': '自动', 'effort.minimal': '极低', 'effort.low': '低', 'effort.medium': '中',
   'effort.high': '高', 'effort.xhigh': '极高', 'effort.max': '最大', 'effort.ultra': '极限', 'effort.default': '默认',
   permissionAria: '权限模式', 'mode.blocked': '尚未授权', 'mode.plan': '计划模式', 'mode.default': '默认', 'mode.acceptEdits': '接受编辑', 'mode.accept-edits': '接受编辑', 'mode.auto': '自动',
+  'wb.fullAccess': '完全访问权限', 'wb.bypassPermissions': '跳过常规审批', 'wb.dontAsk': '拒绝需审批的操作', 'wb.default': '请求批准',
   'mode.bypassPermissions': '完全权限', 'mode.dangerFullAccess': '完全权限', 'mode.workspaceWrite': '工作区可写', 'mode.readOnly': '只读',
   'codex.workspace-write': '请求批准', 'codex.agent': '帮我批准', 'codex.agent-full-access': '完全访问权限', 'codex.read-only': '只读',
   'codex.workspace-write.hint': '编辑工作区外的文件和使用互联网时始终询问',
@@ -147,7 +148,7 @@ const zh = {
   linkBrowse: '选择其他目录…', linkHere: '关联此目录', linkUp: '上一级', linkNoFolders: '没有子文件夹', linkTruncated: '文件夹过多，仅显示前 500 个',
   linked: '关联项目', pickLinked: '选择本会话关联的项目', linkedNone: '没有其他已添加的项目', linkedHint: 'Harness 可按当前权限直接读写关联项目的目录，下一轮生效',
   pickModel: '{harness} 的模型与推理强度', pickDefault: '默认', pickHarnessDefault: 'Harness 默认', pickHostDefault: '宿主默认',
-  settingsNav: 'Harness', settingsIntro: '接入 Codex / Claude Code / Antigravity / Pi 的默认行为。修改立即保存到当前 Profile 的配置文件。',
+  settingsNav: 'Harness', settingsIntro: '设置各个 Harness 的默认行为。修改立即保存到当前 Profile 的配置文件。',
   settingsReadOnly: '当前连接不能修改配置，以下内容只读。', settingsUnavailable: '当前 Profile 没有提供本插件的配置。', settingsReset: '恢复默认', settingsSaved: '已自动保存', settingsSections: '设置分组', settingsNextLaunch: '下次启动生效', settingsWithUnit: '{name}（{unit}）',
   settingsAdvancedTitle: '超时、缓存与上限', settingsAdvancedMeta: '{count} 项 · 一般无需修改', 'unit.Seconds': '秒', 'unit.Minutes': '分钟', 'unit.Chars': '字符', customBase: '{name} 底座',
   settingsRejected: '未保存：取值无效或超出范围。',
@@ -179,7 +180,7 @@ const zh = {
   forkDialogScopeTurnHint: '仅带入本轮的提问与助手回复，不带更早的历史',
   forkDialogHarness: '选择 Harness', forkDialogLoading: '正在读取工作区与 Harness 信息…',
   forkDialogHint: '默认保持当前工作区、全部上下文与当前 Harness', forkDialogSubmit: '创建分支', forkDialogSubmitting: '正在创建…',
-  'setting.progressFeedback': '注入进展反馈说明', 'setting.progressFeedback.hint': '要求外部 Harness（Codex、Claude Code、Antigravity、Pi、OpenCode）在执行过程中用中文汇报进展。',
+  'setting.progressFeedback': '注入进展反馈说明', 'setting.progressFeedback.hint': '要求外部 Harness（Codex、Claude Code、Antigravity、Pi、OpenCode、WorkBuddy）在执行过程中用中文汇报进展。',
   'setting.progressFeedbackText': '进展反馈说明', 'setting.progressFeedbackText.hint': '作为系统说明交给新启动的原生会话，不进入用户消息。',
   'setting.requestTimeoutSeconds': 'ACP 请求超时', 'setting.requestTimeoutSeconds.hint': '新建会话、切换模型等单次请求的等待上限，不限制对话轮次本身。',
   'setting.sessionLoadTimeoutSeconds': '会话加载超时', 'setting.sessionLoadTimeoutSeconds.hint': '恢复或分支原生会话时回放历史的等待上限。',
@@ -207,6 +208,7 @@ const en: Record<keyof typeof zh,string> = {
   'effort.off':'Off', 'effort.auto':'Auto', 'effort.minimal':'Minimal', 'effort.low':'Low', 'effort.medium':'Medium',
   'effort.high':'High', 'effort.xhigh':'Extra High', 'effort.max':'Max', 'effort.ultra':'Ultra', 'effort.default':'Default',
   permissionAria:'Permission mode', 'mode.blocked':'Access not granted', 'mode.plan':'Plan mode', 'mode.default':'Default', 'mode.acceptEdits':'Accept edits', 'mode.accept-edits':'Accept edits', 'mode.auto':'Auto mode',
+  'wb.fullAccess': 'Full access', 'wb.bypassPermissions': 'Bypass standard approvals', 'wb.dontAsk': 'Deny actions requiring approval', 'wb.default': 'Ask for approval',
   'mode.bypassPermissions':'Full access', 'mode.dangerFullAccess':'Full access', 'mode.workspaceWrite':'Workspace write', 'mode.readOnly':'Read-only',
   'codex.workspace-write': 'Ask for approval', 'codex.agent': 'Approve for me', 'codex.agent-full-access': 'Full access', 'codex.read-only': 'Read-only',
   'codex.workspace-write.hint': 'Always ask before editing files outside the workspace or accessing the internet',
@@ -242,7 +244,7 @@ const en: Record<keyof typeof zh,string> = {
   linkBrowse:'Choose another folder…', linkHere:'Link this folder', linkUp:'Parent folder', linkNoFolders:'No subfolders', linkTruncated:'Too many folders; showing the first 500',
   linked:'Linked projects', pickLinked:'Choose the projects linked to this session', linkedNone:'No other projects added', linkedHint:'The Harness can read and write linked project directories under the current permission mode, from the next turn',
   pickModel:'{harness} model and effort', pickDefault:'Default', pickHarnessDefault:'Harness default', pickHostDefault:'Host default',
-  settingsNav:'Harness', settingsIntro:'Defaults for Codex, Claude Code, Antigravity, and Pi. Changes save to this profile\'s configuration at once.',
+  settingsNav:'Harness', settingsIntro:'Defaults for each Harness. Changes save to this profile\'s configuration at once.',
   settingsReadOnly:'This connection cannot change configuration; the values below are read-only.', settingsUnavailable:'This profile does not serve the plugin\'s configuration.', settingsReset:'Reset', settingsSaved:'Saved automatically', settingsSections:'Setting groups', settingsNextLaunch:'Applies on next start', settingsWithUnit:'{name} ({unit})',
   settingsAdvancedTitle:'Timeouts, caches and limits', settingsAdvancedMeta:'{count} settings · rarely changed', 'unit.Seconds':'s', 'unit.Minutes':'min', 'unit.Chars':'chars', customBase:'{name} based',
   settingsRejected:'Not saved: the value is invalid or out of range.',
@@ -274,7 +276,7 @@ const en: Record<keyof typeof zh,string> = {
   forkDialogScopeTurnHint:'Carries only this turn\'s prompt and reply without earlier history',
   forkDialogHarness:'Harness', forkDialogLoading:'Loading workspaces and Harnesses…',
   forkDialogHint:'Defaults keep the current workspace, full context, and current Harness', forkDialogSubmit:'Create branch', forkDialogSubmitting:'Creating…',
-  'setting.progressFeedback':'Progress feedback contract', 'setting.progressFeedback.hint':'Asks external Harnesses (Codex, Claude Code, Antigravity, Pi, OpenCode) to report progress in Chinese while they work.',
+  'setting.progressFeedback':'Progress feedback contract', 'setting.progressFeedback.hint':'Asks external Harnesses (Codex, Claude Code, Antigravity, Pi, OpenCode, WorkBuddy) to report progress in Chinese while they work.',
   'setting.progressFeedbackText':'Contract text', 'setting.progressFeedbackText.hint':'Given to newly started native sessions as system instructions, never as a user message.',
   'setting.requestTimeoutSeconds':'ACP request timeout', 'setting.requestTimeoutSeconds.hint':'Limit for one request such as a new session or a model switch; turns themselves are not limited.',
   'setting.sessionLoadTimeoutSeconds':'Session load timeout', 'setting.sessionLoadTimeoutSeconds.hint':'Limit for replaying history when resuming or branching a native session.',
@@ -424,7 +426,7 @@ const Shield = ({ kind }: { kind: 'full' | 'check' | 'write' }) => <svg width="1
     <path d="M8.14852 14.1308L7.33925 15.4976C7.22458 15.6912 7.42245 15.9194 7.63037 15.8333L9.09785 15.2254L15.0399 10.0719L14.0905 8.97733L8.14852 14.1308Z" fill="currentColor"/>
   </>}
 </svg>;
-const shieldKind = (id: string, dangerous: boolean) => dangerous || id === 'dangerFullAccess' || id === 'agent-full-access' || id === 'bypassPermissions' ? 'full' : id === 'plan' || id === 'readOnly' || id === 'read-only' ? 'check' : 'write';
+const shieldKind = (id: string, dangerous: boolean) => dangerous || id === 'fullAccess' || id === 'dangerFullAccess' || id === 'agent-full-access' || id === 'bypassPermissions' ? 'full' : id === 'plan' || id === 'readOnly' || id === 'read-only' ? 'check' : 'write';
 const compact = (tokens: number) => tokens < 1000 ? String(tokens) : tokens < 1_000_000 ? `${Math.round(tokens / 100) / 10}K` : `${Math.round(tokens / 100_000) / 10}M`;
 const clock = (iso: string | null) => {
   if (!iso) return null;
@@ -662,7 +664,7 @@ function remoteSettingsForm(api: Pick<Api, 'readSettings' | 'updateSettings'>): 
     unset: field => mutate([{ op: 'unset', path: [field] }]),
   };
 }
-const ALL_HARNESSES: readonly State['harness'][] = ['dsh', 'codex', 'claude-code', 'antigravity', 'pi', 'opencode'];
+const ALL_HARNESSES: readonly State['harness'][] = ['dsh', 'codex', 'claude-code', 'antigravity', 'pi', 'opencode', 'workbuddy'];
 const BUILTIN_HARNESS_META: readonly HarnessMeta[] = [
   { id: 'dsh', label: 'DSH 原生', kind: 'dsh' },
   { id: 'codex', label: 'Codex', kind: 'codex' },
@@ -670,6 +672,7 @@ const BUILTIN_HARNESS_META: readonly HarnessMeta[] = [
   { id: 'antigravity', label: 'Antigravity', kind: 'antigravity' },
   { id: 'pi', label: 'Pi', kind: 'pi' },
   { id: 'opencode', label: 'OpenCode', kind: 'opencode' },
+  { id: 'workbuddy', label: 'WorkBuddy', kind: 'workbuddy' },
 ];
 let knownHarnessCatalog: readonly HarnessMeta[] = BUILTIN_HARNESS_META;
 let knownHarnessMeta = new Map<string, HarnessMeta>(BUILTIN_HARNESS_META.map(item => [item.id, item]));
@@ -691,6 +694,7 @@ function permissionMenu(t: T, harness: string, modes: Models['permissionModes'])
   const name = (id: string, fallback: string) => {
     if (harness === 'dsh') return nativePresetLabel(t, id, fallback);
     if (id === 'default' && (kind === 'pi' || isFullAccessOnly(kind))) return t('mode.agent-full-access');
+    if (kind === 'workbuddy' && `wb.${id}` in zh) return t(`wb.${id}` as Key);
     const key = `codex.${id}` as Key;
     return kind === 'codex' && key in zh ? t(key) : modeLabel(t, id, fallback);
   };
@@ -1348,7 +1352,7 @@ export function ForkDialogOverlay({ subscribe, close, loadState, loadWorkspaces,
   const currentWorkspaceId = workspaces.find(w => w.current)?.id ?? '';
   const currentHarness = state?.harness ?? 'dsh';
   const selectedWorkspace = workspaces.find(w => w.id === workspaceId);
-  const harnessOptions: Array<{ id: State['harness']; label: string; kind: 'dsh' | 'codex' | 'claude-code' | 'antigravity' | 'pi' | 'opencode' }> = state?.harnessCatalog?.length
+  const harnessOptions: Array<{ id: State['harness']; label: string; kind: 'dsh' | 'codex' | 'claude-code' | 'antigravity' | 'pi' | 'opencode' | 'workbuddy' }> = state?.harnessCatalog?.length
     ? state.harnessCatalog.map(item => ({ id: item.id as State['harness'], label: item.label, kind: item.kind }))
     : (state?.availableHarnesses ?? []).map(id => ({ id, label: harnessLabel(id), kind: harnessKind(id) ?? 'codex' }));
   // The catalog usually lists DSH native itself; add it only when missing (e.g. hidden in settings).
@@ -3075,6 +3079,7 @@ const logos: Record<HarnessMeta['kind'], { mask: string; color: string }> = {
   antigravity: { color: '#4285F4', mask: svg('0 0 24 24', 'M2 20 10 4h4l8 16h-5l-5-11-5 11z') },
   // A plain π: crossbar with two legs.
   pi: { color: '#8B5CF6', mask: svg('0 0 24 24', 'M3 4h18v3.2h-3.6V20h-3.4V7.2h-4V20H6.6V7.2H3z') },
+  workbuddy: { color: '#2878EF', mask: svg('0 0 24 24', 'M1 5h4l3 10 2-8h4l2 8 3-10h4l-5 15h-4l-2-7-2 7H6z') },
   opencode: { color: '#8C7C70', mask: svg('0 0 24 24', 'M5 3h14v18H5zm4 4v10h6V7z') },
   'claude-code': { color: '#D97757', mask: svg('0 0 24 24', CLAUDE_PATH) },
 };
@@ -3093,7 +3098,7 @@ const COMMON_MARK_STYLES =
   // A running turn replaces the host's status dots with its breathing brand mark; an idle live Harness stays static.
   + `\n[data-hp-running]>span:first-child>*{display:none}`
   + `\n[data-hp-running]>span:first-child::before{animation:hp-logo-breathe 1.4s ease-in-out infinite}`
-  + `\n[data-hp-harness="opencode"][data-hp-running]>span:first-child::before{--hp-opencode-mark-color:var(--dsw-alias-state-business-primary);--hp-logo-min-opacity:1}`
+  + `\n:is([data-hp-harness="opencode"],[data-hp-harness="workbuddy"])[data-hp-running]>span:first-child::before{--hp-running-mark-color:var(--dsw-alias-state-business-primary);--hp-logo-min-opacity:1}`
   + `\n@keyframes hp-logo-breathe{0%,100%{opacity:var(--hp-logo-min-opacity,.55);transform:scale(.9)}50%{opacity:1;transform:scale(1.06)}}`
   + `\n@media (prefers-reduced-motion:reduce){[data-hp-running]>span:first-child::before,[role="treeitem"][aria-selected="true"][data-hp-harness]{animation:none}}`
   // Hide the sidebar New Session control in both expanded and collapsed states (including macOS collapsed shell.leading); the Agent board still anchors to the hidden element.
@@ -3133,7 +3138,7 @@ function buildMarkStyles(catalog: readonly HarnessMeta[] = BUILTIN_HARNESS_META)
     const base = logos[item.kind];
     if (!base) return [];
     const color = base.color;
-    const markColor = item.id === 'opencode' ? `var(--hp-opencode-mark-color,${color})` : color;
+    const markColor = (item.id === 'opencode' || item.id === 'workbuddy') ? `var(--hp-running-mark-color,${color})` : color;
     return [
       `[data-hp-harness="${item.id}"]${emptyStatusCell}::before,[data-hp-harness="${item.id}"]:not([data-hp-closed])>span:first-child::before{content:"";width:14px;height:14px;background:${markColor};-webkit-mask:${base.mask} center/contain no-repeat;mask:${base.mask} center/contain no-repeat}`
       // The host paints the selected row with its hover gray; tint it with the session's Harness color instead.

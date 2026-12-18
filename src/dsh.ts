@@ -38,7 +38,7 @@ import { BUILTIN_EXTERNAL_HARNESSES, isFullAccessOnly, harnessModelRefSchema, ha
 import { z } from 'zod';
 import { Bindings, DISCUSSION_PERMISSION, type Binding, type StashedHarness } from './bindings.js';
 import { AcpAdapter, SUBAGENT_ENTRY_LIMIT, SUBAGENT_LIMIT, SUBAGENT_OUTPUT_LIMIT, modelValue } from './acp-adapter.js';
-import { antigravityProfile, applyCustomEnv, claudeProfile, codexProfile, opencodeProfile, piProfile } from './acp-profiles.js';
+import { antigravityProfile, applyCustomEnv, claudeProfile, codexProfile, opencodeProfile, piProfile, workbuddyProfile } from './acp-profiles.js';
 import { ClaudeDshModels, isDshModel, dshModelRoute } from './claude-dsh-models.js';
 import { ComateModels, fetchComateModelMetadata } from './comate-models.js';
 import { DshRunner, linkedDirectories, linkedWorkspaces, unwrap } from './dsh-runner.js';
@@ -131,6 +131,7 @@ export async function apply(ctx: Context, config: ReturnType<typeof Config> = Co
     const adapters: Record<string, HarnessAdapter> = {
       antigravity: new AcpAdapter({ profile: antigravityProfile(settings, environment), environment }),
       pi: new AcpAdapter({ profile: piProfile(settings, environment, dshModels), environment }),
+      workbuddy: new AcpAdapter({ profile: workbuddyProfile(settings, environment, dshModels), environment }),
       opencode: new AcpAdapter({ profile: opencodeProfile(settings, environment, dshModels), environment }),
       codex: new AcpAdapter({ profile: codexProfile({ environment, settings, dshModels }), environment }),
       'claude-code': new AcpAdapter({ profile: claudeProfile({ environment, settings, dshModels }), environment }),
@@ -196,9 +197,9 @@ function override<T extends object, K extends keyof T>(scope: Context, target: T
 }
 
 /** Each Harness's full-access mode, for a plugin-managed session. */
-const FULL_ACCESS: Record<BuiltinExternalHarness, string> = { antigravity: 'bypassPermissions', pi: 'default', opencode: 'default', codex: 'agent-full-access', 'claude-code': 'bypassPermissions' };
+const FULL_ACCESS: Record<BuiltinExternalHarness, string> = { antigravity: 'bypassPermissions', pi: 'default', opencode: 'default', workbuddy: 'fullAccess', codex: 'agent-full-access', 'claude-code': 'bypassPermissions' };
 /** The mode a session starts in while Settings names none for its Harness; a custom Harness takes its base's. */
-const INITIAL_PERMISSION: Record<BuiltinExternalHarness, string> = { antigravity: 'auto', pi: 'default', opencode: 'ask', codex: 'agent', 'claude-code': 'auto' };
+const INITIAL_PERMISSION: Record<BuiltinExternalHarness, string> = { antigravity: 'auto', pi: 'default', opencode: 'ask', workbuddy: 'default', codex: 'agent', 'claude-code': 'auto' };
 export interface ExternalHarnessMetadata {
   label: string;
   kind: BuiltinExternalHarness;
@@ -213,6 +214,7 @@ const BUILTIN_HARNESS_METADATA: Record<BuiltinExternalHarness, ExternalHarnessMe
   'claude-code': { label: 'Claude Code', kind: 'claude-code', dshModels: true },
   antigravity: { label: 'Antigravity', kind: 'antigravity' },
   pi: { label: 'Pi', kind: 'pi', dshModels: true },
+  workbuddy: { label: 'WorkBuddy', kind: 'workbuddy', dshModels: true },
   opencode: { label: 'OpenCode', kind: 'opencode', dshModels: true },
 };
 function redactCustomHarnessEnv(layer: unknown): unknown {
@@ -933,7 +935,7 @@ export class HarnessService extends TypertRemoteService {
   // A custom Harness's `dshModels` only decides whether DSH models are offered, not whether existing bindings work.
   private usesDshModels(harness: string): boolean {
     const kind = this.kindOf(harness);
-    return kind === 'codex' || kind === 'claude-code' || kind === 'pi' || kind === 'opencode';
+    return kind === 'codex' || kind === 'claude-code' || kind === 'pi' || kind === 'opencode' || kind === 'workbuddy';
   }
   private requireAdapter(harness: string): HarnessAdapter {
     const adapter = this.adapters[harness];
@@ -2182,7 +2184,7 @@ export class HarnessService extends TypertRemoteService {
       defaultModel: defaultId !== undefined ? { id: defaultId, label: fallback?.label ?? defaultId, resolved: fallback?.resolvedModelLabel ?? null } : null,
       thinkingOptions: catalog.thinkingOptions.map(option => ({ id: option.id, label: option.label })),
       defaultThinkingOptionId: defaultThinking && allowed.includes(defaultThinking) ? defaultThinking : null,
-      permissionModes: isFullAccessOnly(kind) ? [{ id: 'default', label: '完全访问', dangerous: true }] : (inspection.permissionModes?.modes ?? []).map(mode => ({ id: mode.id, label: mode.label, dangerous: mode.dangerous === true })),
+      permissionModes: isFullAccessOnly(kind) ? [{ id: 'default', label: '完全访问', dangerous: true }] : (inspection.permissionModes?.modes ?? []).map(mode => ({ id: mode.id, label: mode.label, dangerous: mode.dangerous === true || (kind === 'workbuddy' && ['fullAccess', 'bypassPermissions'].includes(mode.id)) })),
       defaultPermissionModeId: inspection.permissionModes?.defaultModeId ?? null,
       configOptions: (catalog.configOptions ?? []).filter(option => supportsModelConfig(binding.harness, (binding.model ?? current?.ref)?.id, option.id, kind))
         .map(option => ({ id: option.id, label: option.label, description: option.description ?? null,

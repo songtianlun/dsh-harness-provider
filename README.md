@@ -2,7 +2,7 @@
 
 将 Codex、Claude Code、Antigravity、Pi 和 OpenCode 接入 DSH 的独立插件，无需修改 DSH 源码。
 
-插件通过 [Agent Client Protocol](https://agentclientprotocol.com)（ACP）接入外部 CLI：随包提供官方适配器 `codex-acp`（驱动本机 Codex CLI）和 `claude-agent-acp`（驱动本机 Claude Code CLI，兼容 `reclaude`），并通过原生 `agy acp --stdio` 直连本机 Antigravity CLI，通过 `opencode acp` 直连本机 OpenCode；Pi 没有原生 ACP，随包提供的社区适配器 `pi-acp` 驱动本机 `pi --mode rpc`。对话、工具活动、提问、历史、分支和恢复都保留在 DSH 原生会话中；认证、模型推理、工具、沙箱、hooks 和权限策略仍由对应 CLI 管理。
+插件通过 [Agent Client Protocol](https://agentclientprotocol.com)（ACP）接入外部 CLI：随包提供官方适配器 `codex-acp`（驱动本机 Codex CLI）和 `claude-agent-acp`（驱动本机 Claude Code CLI，兼容 `reclaude`），并通过原生 `agy acp --stdio` 直连本机 Antigravity CLI，通过 `opencode acp` 直连本机 OpenCode，通过 WorkBuddy 内置 CLI 接入 WorkBuddy；Pi 没有原生 ACP，随包提供的社区适配器 `pi-acp` 驱动本机 `pi --mode rpc`。对话、工具活动、提问、历史、分支和恢复都保留在 DSH 原生会话中；认证、模型推理、工具、沙箱、hooks 和权限策略仍由对应 CLI 管理。
 
 > 当前为开发预览版，仅在 macOS 上验证。
 
@@ -50,7 +50,7 @@ dsh --profile web
 ## 快速开始
 
 1. 新建一个空会话。
-2. 在输入栏选择 **Codex**、**Claude Code**、**Antigravity**、**Pi** 或 **OpenCode**。
+2. 在输入栏选择 **Codex**、**Claude Code**、**Antigravity**、**Pi**、**OpenCode** 或 **WorkBuddy**。
 3. 按需选择模型、推理强度和权限模式。
 4. 发送第一条消息。
 
@@ -79,9 +79,10 @@ dsh --profile web
 | Codex | 逐项审批、自动审批、完全权限 | 自动审批（`agent`） |
 | Claude Code | 默认、接受编辑、计划、自动；符合条件时提供完全权限 | 自动（`auto`） |
 | Antigravity | 默认、接受编辑、自动、计划模式、完全权限 | 自动（`auto`） |
+| WorkBuddy | 请求批准、接受编辑、计划模式、自动、拒绝需审批的操作、跳过常规审批、完全访问权限 | 请求批准（`default`） |
 | Pi | 完全权限、只读免问、逐条确认（由插件随会话加载的 Pi 扩展实现审批） | 完全权限（`default`） |
 
-新会话首次绑定和切换 Harness 时，权限不从来源映射，而是使用设置 **内置 Harness** / **自定义 Harness** 中该 Harness 的权限；未设置或该模式已不提供时使用初始默认：Codex 自动（`agent`）、Claude Code 和 Antigravity 自动（`auto`）、Pi 完全权限（`default`）、OpenCode 逐条确认（`ask`），自定义 Harness 随底座。切到 DSH 原生时，按 DSH 原生一行设置的模型、推理强度和权限预设生效（未设置时保持宿主默认，不修改宿主自身设置）；新的 DSH 原生会话只在首次打开时应用一次。未发消息前切回刚才的外部 Harness 时，仍无损恢复它原来的模型、权限和会话；切回 DSH 原生时则重新应用 DSH 原生一行的设置（有设置时会覆盖该会话此前在原生下的选择）。Antigravity 默认自动模式，原生模式（默认、接受编辑、自动、计划模式）间可实时切换，切入或切出完全权限会重启 `agy` 进程并以新参数恢复会话。Pi 默认完全权限；切换到只读免问或逐条确认会重启 Pi 进程，下一轮对话以新模式继续。Pi 在只读会话之外没有只读模式。Claude Code 的当前模型不支持自动模式时会退回接受编辑。运行期间不能切换模型、推理强度或权限模式。
+新会话首次绑定和切换 Harness 时，权限不从来源映射，而是使用设置 **内置 Harness** / **自定义 Harness** 中该 Harness 的权限；未设置或该模式已不提供时使用初始默认：Codex 自动（`agent`）、Claude Code 和 Antigravity 自动（`auto`）、Pi 完全权限（`default`）、OpenCode 逐条确认（`ask`）、WorkBuddy 请求批准（`default`），自定义 Harness 随底座。切到 DSH 原生时，按 DSH 原生一行设置的模型、推理强度和权限预设生效（未设置时保持宿主默认，不修改宿主自身设置）；新的 DSH 原生会话只在首次打开时应用一次。未发消息前切回刚才的外部 Harness 时，仍无损恢复它原来的模型、权限和会话；切回 DSH 原生时则重新应用 DSH 原生一行的设置（有设置时会覆盖该会话此前在原生下的选择）。Antigravity 默认自动模式，原生模式（默认、接受编辑、自动、计划模式）间可实时切换，切入或切出完全权限会重启 `agy` 进程并以新参数恢复会话。Pi 默认完全权限；切换到只读免问或逐条确认会重启 Pi 进程，下一轮对话以新模式继续。Pi 在只读会话之外没有只读模式。Claude Code 的当前模型不支持自动模式时会退回接受编辑。运行期间不能切换模型、推理强度或权限模式。
 
 ### 会话工作目录
 
@@ -138,6 +139,15 @@ Codex / Claude Code 会话点输入栏的 **+**（或输入 `/link`），在“�
 - 支持在权限菜单选择 **默认**（编辑和命令前询问）、**接受编辑**、**自动**（默认）、**计划模式** 和 **完全权限**（继承 DSH 只读为计划模式、完全访问为完全权限）。普通模式直接通过 `agy acp --stdio` 运行并按需弹窗审批，原生模式间实时切换；仅完全权限传入 `--dangerously-skip-permissions`（切入/切出时自动重启并恢复会话）；只读会话以计划模式加沙箱（`--sandbox` + `mode=plan`）运行；受控会话（如 Superagent 执行器）以完全权限运行；带继承上下文的分支不提供此选项。
 - 模型与推理强度在菜单中分开展示；流式思考、工具调用过程、用量统计和历史回放均由原生 ACP 服务端提供，DSH 进展反馈与宿主说明通过 `_meta.antigravity.systemPrompt.append` 传入。
 - 账户额度通过 `agy -p /usage` 读取，默认优先展示 Gemini 5 小时窗口，展开可查看周限额与其他模型分组额度。
+
+### WorkBuddy
+
+macOS 默认识别 `/Applications/WorkBuddy AI.app` 内置的 CLI。其他位置可用 `WORKBUDDY_BIN` 指向支持 ACP 的 CodeBuddy CLI 可执行文件，未安装时隐藏。已用 WorkBuddy AI 5.12.5 内置 CLI 2.181.0 验证。桌面入口使用 `WORKBUDDY_CONFIG_DIR` 或 `~/.workbuddy`，原生账号和模型由 CLI 管理。
+
+- 插件通过 `--serve --acp --acp-transport stdio` 启动，附带的 HTTP 服务只绑定 `127.0.0.1` 随机端口并启用密码认证。系统说明由 `--append-system-prompt` 传入。
+- 可选原生模型和 DSH 外部模型。外部模型通过本机 Chat Completions 网关调用，推理强度、用量和上下文窗口使用 DSH 模型信息。原生模式只显示 CLI 上报的数据，不推算订阅余额。
+- 默认使用原生 `default` 审批。只读讨论使用 `plan`，工具限于 Read、Glob、Grep，禁用额外 MCP 工具。托管会话使用 `fullAccess`。
+- 运行真实 CLI 回归用例时设置 `WORKBUDDY_TEST_BIN` 为上述入口路径。测试使用临时目录和模拟模型。
 
 ### OpenCode
 
@@ -216,7 +226,7 @@ Claude 原生连接丢失或报告会话已结束时，插件会关闭失效连�
 | 分组 | 配置项 | 默认值 | 生效时机 |
 | --- | --- | --- | --- |
 | 会话 | `defaultHarness` 新会话默认 Harness | `last`（沿用上次选择） | 新会话首次打开；可固定为 `dsh`、`codex`、`claude-code` 或 `antigravity`，已有会话和单次手动选择保持不变 |
-| 会话 | `builtinHarnesses` 内置 Harness | 全部显示、默认名称 | 保存后立即生效；按 `dsh`/`codex`/`claude-code`/`antigravity` 分别设置 `label`（显示名称，留空用默认名称，所有显示名称处生效）和 `hidden`（为 `true` 时不出现在切换、默认 Harness 和派发默认设置的选择列表中，已在使用它的会话照常可用）。同一行还可选择该 Harness 的模型、推理强度和权限，保存在 `harnessConfigs`（见下行）。默认 Harness 或上次选择被隐藏时，新会话使用第一个可见项；全部隐藏时保留 DSH 原生。也可在 YAML 中写，如 `builtinHarnesses: { antigravity: { hidden: true }, claude-code: { label: Claude } }` |
+| 会话 | `builtinHarnesses` 内置 Harness | 全部显示、默认名称 | 保存后立即生效；按 `dsh`/`codex`/`claude-code`/`antigravity`/`pi`/`opencode`/`workbuddy` 分别设置 `label`（显示名称，留空用默认名称，所有显示名称处生效）和 `hidden`（为 `true` 时不出现在切换、默认 Harness 和派发默认设置的选择列表中，已在使用它的会话照常可用）。同一行还可选择该 Harness 的模型、推理强度和权限，保存在 `harnessConfigs`（见下行）。默认 Harness 或上次选择被隐藏时，新会话使用第一个可见项；全部隐藏时保留 DSH 原生。也可在 YAML 中写，如 `builtinHarnesses: { antigravity: { hidden: true }, claude-code: { label: Claude } }` |
 | 会话 | `customHarnessOverrides` 自定义 Harness | 沿用 YAML | 仅在配置了 `customHarnesses` 时显示，保存后立即生效，不需要重载或重启。按自定义项的 `id` 设置 `label`（显示名称，留空沿用 YAML）和 `hidden`（隐藏规则同内置 Harness）；改回 YAML 的值不会留下覆盖。新增、删除自定义项，以及 `command`/`args`/`env`/`configDir`/`dshModels`/`oneApiQuota` 只能在 YAML 的 `customHarnesses` 中修改 |
 | 会话 | `harnessConfigs` Harness 启动配置 | 全部未设置 | 按 Harness id（含 `dsh` 和自定义 id）存 `model`、`thinking`、`permission`，在内置 / 自定义 Harness 行内选择。新会话、切换到该 Harness，以及派发默认设置中未设置的项使用它；未设置或已不提供的项用 Harness 默认（权限用上文的初始默认，DSH 原生用宿主默认）。下次新建、切换或派发生效 |
 | 会话 | `idleCloseSeconds` 空闲回收（秒） | 60 | 下一次空闲扫描 |

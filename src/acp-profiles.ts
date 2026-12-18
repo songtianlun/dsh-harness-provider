@@ -7,6 +7,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import type { AvailableCommand } from '@agentclientprotocol/sdk/unstable';
@@ -329,6 +330,59 @@ export function antigravityProfile(settings: SettingsSource = defaultSettings, e
     // `--dangerously-skip-permissions` is a launch flag, so entering or leaving full access restarts the process; native modes switch live.
     permissionRestarts: (from, to) => (from === 'bypassPermissions') !== (to === 'bypassPermissions'),
     limits: limitsOf(settings),
+  };
+}
+
+// WorkBuddy Desktop ships the lite bundle only. Its CLI starts stdio ACP through the serve strategy.
+const workbuddyDesktop = '/Applications/WorkBuddy AI.app/Contents/Resources/app.asar.unpacked/cli/bin/codebuddy';
+export function workbuddyProfile(settings: SettingsSource = defaultSettings, environment = process.env, dshModels?: ClaudeDshModels): AcpProfile {
+  const command = (env: NodeJS.ProcessEnv) => env.WORKBUDDY_BIN?.trim() || workbuddyDesktop;
+  return {
+    harnessId: 'workbuddy', kind: 'workbuddy', forkAtTurn: false, showThoughts: true, limits: limitsOf(settings),
+    isInstalled: () => {
+      const env = withUserShellEnvironment({ ...environment });
+      return isCommandInstalled(command(env), env);
+    },
+    ...(dshModels ? {
+      modelCatalog: () => dshModels.catalog(),
+      modelEnvironment: async (model, thinking) => {
+        if (!isDshModel(model)) return {};
+        const gateway = await dshModels.piEnvironment(model!.id, thinking);
+        return {
+          CODEBUDDY_BASE_URL: gateway.DSH_PI_GATEWAY_URL + '/v1', CODEBUDDY_API_KEY: gateway.DSH_PI_GATEWAY_TOKEN,
+          CODEBUDDY_MODEL: model!.id, CODEBUDDY_SMALL_FAST_MODEL: model!.id, CODEBUDDY_BIG_SLOW_MODEL: model!.id,
+          CODEBUDDY_DISABLE_CUSTOM_MODELS_FILE: '1', CODEBUDDY_AUTH_TOKEN: '',
+          ...(gateway.DSH_PI_CONTEXT_WINDOW ? { DSH_WORKBUDDY_CONTEXT: gateway.DSH_PI_CONTEXT_WINDOW } : {}),
+        };
+      },
+      close: () => dshModels.close(),
+    } : {}),
+    spawn: (raw, instructions, usage) => {
+      const { DSH_WORKBUDDY_CONTEXT: context, DSH_PERMISSION_MODE: mode, DSH_DISCUSSION_READ_ONLY: discussion, ...env } = withNodeOnPath(withUserShellEnvironment({ ...raw }));
+      const bin = command(env);
+      const args = ['--serve', '--host', '127.0.0.1', '--port', '0', '--auth', 'password', '--acp', '--acp-transport', 'stdio',
+        '--permission-mode', discussion ? 'plan' : mode === 'fullAccess' ? 'default' : mode ?? 'default',
+        '--append-system-prompt', interactionInstructions + '\n\n' + feedbackOf(settings()) + (instructions ?? '')];
+      if (discussion) args.push('--tools', 'Read,Glob,Grep', '--strict-mcp-config');
+      const external = raw.CODEBUDDY_MODEL?.startsWith('dsh~') && raw.CODEBUDDY_BASE_URL && raw.CODEBUDDY_MODEL;
+      const observer = external && usage ? dshModels?.observeChat(Number(context), usage) : undefined;
+      if (external) {
+        args.push('--model', external, '--setting-sources', 'none');
+        if (observer) env.CODEBUDDY_BASE_URL = raw.CODEBUDDY_BASE_URL!.replace('/v1', '/workbuddy/' + observer.id + '/v1');
+        if (context) args.push('--autocompact', context);
+        env.CODEBUDDY_API_KEY_HELPER_DISABLED = '1';
+      }
+      if (bin.endsWith('/app.asar.unpacked/cli/bin/codebuddy')) {
+        env.CODEBUDDY_FORCE_LITE_WB_BUNDLE = '1';
+        env.DISABLE_AUTOUPDATER = '1';
+        env.CODEBUDDY_PROJECT_CONFIG_DIR = env.WORKBUDDY_DATA_FOLDER_NAME || '.workbuddy';
+        env.CODEBUDDY_CONFIG_DIR = env.WORKBUDDY_CONFIG_DIR || (env.HOME ? join(env.HOME, env.CODEBUDDY_PROJECT_CONFIG_DIR) : env.CODEBUDDY_CONFIG_DIR);
+        env.WORKBUDDY_CONFIG_DIR = env.CODEBUDDY_CONFIG_DIR;
+      }
+      env.CODEBUDDY_GATEWAY_PASSWORD = randomBytes(32).toString('hex');
+      env.CODEBUDDY_SESSION_HISTORY_CLEANUP = '0';
+      return { command: bin, args, cleanup: observer?.cleanup, env: withLoopbackNoProxy(env) };
+    },
   };
 }
 

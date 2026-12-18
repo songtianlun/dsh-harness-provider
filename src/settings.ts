@@ -50,7 +50,7 @@ export const Config = Schema.object({
   claudeConfigDir: Schema.string().volatile(),
   /** Extra isolated Harnesses backed by `codex` or `claude-code`; YAML-only, never edited from DSH Settings. */
   customHarnesses: Schema.array(customHarnessSchema).default([]),
-  builtinHarnesses: Schema.object({ dsh: builtinHarnessSchema, codex: builtinHarnessSchema, 'claude-code': builtinHarnessSchema, antigravity: builtinHarnessSchema, pi: builtinHarnessSchema, opencode: builtinHarnessSchema }).default({}).volatile(),
+  builtinHarnesses: Schema.object({ dsh: builtinHarnessSchema, codex: builtinHarnessSchema, 'claude-code': builtinHarnessSchema, antigravity: builtinHarnessSchema, pi: builtinHarnessSchema, opencode: builtinHarnessSchema, workbuddy: builtinHarnessSchema }).default({}).volatile(),
   customHarnessOverrides: Schema.dict(customHarnessOverrideSchema).default({}).volatile(),
   harnessConfigs: Schema.dict(harnessConfigSchema).default({}).volatile(),
   /** A missing model or thinking falls to the Harness's own config (`harnessConfigs`). */

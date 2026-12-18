@@ -5,7 +5,7 @@ import { once } from 'node:events';
 import { z } from 'zod';
 import { createMessage, ToolCallId, type ContentBlock, type GenerateOptions, type LlmRuntime, type LlmResolvedModelInfo, type RequestMessage, type TokenUsage } from '@deepseek-ai/dsh-llm';
 import type { AttachmentStore } from '@deepseek-ai/dsh-attachment';
-import { harnessModelRefSchema, harnessThinkingOptionIdSchema, type HarnessModelCatalog, type HarnessModelRef } from './contracts.js';
+import { harnessModelRefSchema, harnessThinkingOptionIdSchema, type HostUsage, type HarnessModelCatalog, type HarnessModelRef } from './contracts.js';
 
 const PREFIX = 'dsh~';
 export const isDshModel = (model?: HarnessModelRef) => model?.id.startsWith(PREFIX) === true;
@@ -463,11 +463,92 @@ export class ClaudeDshModels {
     }
   }
 
+  // Native ACP skips usage updates for model ids outside WorkBuddy's catalog.
+  readonly #chatUsage = new Map<string, (usage: TokenUsage) => void>();
+  observeChat(context: number, publish: (delta: HostUsage) => void) {
+    const id = randomUUID();
+    this.#chatUsage.set(id, usage => publish({ inputTokens: usage.inputTokens, outputTokens: usage.outputTokens,
+      cachedInputTokens: usage.cacheReadTokens, cacheWriteInputTokens: usage.cacheWriteTokens,
+      ...(context > 0 ? { contextWindowTokens: context, contextUsedTokens: usage.inputTokens } : {}) }));
+    return { id, cleanup: () => { this.#chatUsage.delete(id); } };
+  }
+
+  /** WorkBuddy uses Chat Completions, including assistant tool calls followed by role:tool messages. */
+  async #handleChat(raw: unknown, signal: AbortSignal, thinking: string | undefined, response: ServerResponse, session?: string) {
+    const body = object(raw);
+    const input: Block[] = [];
+    for (const message of z.array(z.record(z.string(), z.unknown())).parse(body.messages)) {
+      const role = z.enum(['system', 'developer', 'assistant', 'user', 'tool']).parse(message.role);
+      const content = Array.isArray(message.content) ? z.array(blockSchema).parse(message.content).map(part =>
+        part.type === 'image_url' ? { type: 'input_image', image_url: string(object(part.image_url).url) } : part) : message.content;
+      if (role === 'tool') input.push({ type: 'function_call_output', call_id: message.tool_call_id, output: content });
+      else if (content != null) input.push({ type: 'message', role, content });
+      if (role === 'assistant' && message.tool_calls) {
+        for (const call of z.array(blockSchema).parse(message.tool_calls)) {
+          const fn = object(call.function);
+          input.push({ type: 'function_call', call_id: call.id, name: fn.name, arguments: fn.arguments });
+        }
+      }
+    }
+    const tools = z.array(blockSchema).nullish().parse(body.tools)?.map(tool => {
+      if (tool.type !== 'function') throw new GatewayError(400, 'WorkBuddy 转接仅支持函数工具');
+      return { ...object(tool.function), type: 'function' };
+    });
+    const request = responsesRequestSchema.parse({ model: body.model, input, tools, tool_choice: body.tool_choice,
+      stream: body.stream, max_output_tokens: body.max_completion_tokens ?? body.max_tokens, temperature: body.temperature });
+    const { options } = await this.#responsesOptions(request, signal, thinking);
+    const base = { id: 'chatcmpl-' + randomUUID(), created: Math.floor(Date.now() / 1000), model: request.model };
+    const send = (delta: object, finish_reason: string | null = null, usage?: object) => {
+      if (request.stream) response.write('data: ' + JSON.stringify({ ...base, object: 'chat.completion.chunk',
+        choices: [{ index: 0, delta, finish_reason }], usage }) + '\n\n');
+    };
+    let content = '', reasoning = '', finish: string | undefined;
+    const calls: object[] = [];
+    const streamed = new Set<number>();
+    let usage: TokenUsage = { inputTokens: 0, outputTokens: 0 };
+    for await (const chunk of this.llm.stream(options)) {
+      if (signal.aborted) return;
+      if (chunk.type === 'finish') {
+        if (chunk.reason.kind === 'error' || chunk.reason.kind === 'aborted') throw new GatewayError(chunk.reason.failure.status ?? 502, 'DSH 模型请求失败：' + chunk.reason.failure.code);
+        finish = chunk.reason.kind === 'tool-calls' ? 'tool_calls' : chunk.reason.kind === 'max-tokens' ? 'length' : 'stop';
+      } else if (chunk.type === 'usage') usage = chunk.usage;
+      else if (chunk.type === 'text-delta' || chunk.type === 'block-end') {
+        if (request.stream && !response.headersSent) {
+          response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+          send({ role: 'assistant' });
+        }
+        if (chunk.type === 'text-delta') {
+          content += chunk.text; streamed.add(chunk.index); send({ content: chunk.text });
+        } else if (chunk.block.type === 'text') {
+          if (!streamed.has(chunk.index)) { content += chunk.block.text; send({ content: chunk.block.text }); }
+        } else if (chunk.block.type === 'reasoning') {
+          reasoning += chunk.block.text; send({ reasoning_content: chunk.block.text });
+        } else if (chunk.block.type === 'tool-call') {
+          const call = { id: chunk.block.id, type: 'function', function: { name: chunk.block.name, arguments: chunk.block.arguments } };
+          send({ tool_calls: [{ index: calls.length, ...call }] }); calls.push(call);
+        } else throw new GatewayError(502, 'WorkBuddy 不支持该响应类型');
+      }
+    }
+    if (!finish) throw new GatewayError(502, 'DSH 模型响应意外中断');
+    if (session) this.#chatUsage.get(session)?.(usage);
+    const counts = { prompt_tokens: usage.inputTokens, completion_tokens: usage.outputTokens,
+      total_tokens: usage.inputTokens + usage.outputTokens, prompt_tokens_details: { cached_tokens: usage.cacheReadTokens ?? 0 } };
+    if (request.stream) {
+      if (!response.headersSent) response.writeHead(200, { 'content-type': 'text/event-stream' });
+      send({}, finish, counts);
+      response.end('data: [DONE]\n\n');
+    } else {
+      const message = { role: 'assistant', content, ...(reasoning ? { reasoning_content: reasoning } : {}), ...(calls.length ? { tool_calls: calls } : {}) };
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ ...base, object: 'chat.completion', choices: [{ index: 0, message, finish_reason: finish }], usage: counts }));
+    }
+  }
+
   async #handle(request: import('node:http').IncomingMessage, response: ServerResponse) {
     const credential = request.headers['x-api-key'] ?? request.headers.authorization?.replace(/^Bearer /, '');
     if (typeof credential !== 'string' || !/^[a-f0-9]{64}$/.test(credential) || !timingSafeEqual(Buffer.from(credential), Buffer.from(this.#token))) throw new GatewayError(401, '无效的本机转接凭据');
     const urlPath = request.url?.split('?')[0] ?? '';
-    const match = /^(?:\/thinking\/([A-Za-z0-9._~-]+))?\/v1\/(messages|responses)$/.exec(urlPath);
+    const match = /^(?:\/thinking\/([A-Za-z0-9._~-]+))?(?:\/workbuddy\/(?<session>[a-f0-9-]+))?\/v1\/(messages|responses|chat\/completions)$/.exec(urlPath);
     if (request.method !== 'POST' || !match) throw new GatewayError(404, '不支持的本机转接接口');
     const controller = new AbortController();
     this.#requests.add(controller);
@@ -481,7 +562,8 @@ export class ClaudeDshModels {
         chunks.push(chunk);
       }
       const rawBody = JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown;
-      if (match[2] === 'responses') {
+      if (match[3] === 'chat/completions') return await this.#handleChat(rawBody, controller.signal, match[1], response, match.groups?.session);
+      if (match[3] === 'responses') {
         await this.#handleResponses(rawBody, controller.signal, match[1], response);
         return;
       }

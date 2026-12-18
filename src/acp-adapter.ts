@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { Readable, Writable } from 'node:stream';
+import { createInterface } from 'node:readline';
 import { StringDecoder } from 'node:string_decoder';
 import { client, ndJsonStream, RequestError, type ClientConnection, type ClientContext } from '@agentclientprotocol/sdk/unstable';
 import { client as clientV2 } from '@agentclientprotocol/sdk/experimental/v2/unstable';
@@ -48,7 +49,7 @@ export interface AcpProfile {
    * The agent program; throws a HarnessError-like `{ code, message }` when its executable is missing. A session's process
    * gets the Host's session instructions for agents that only take them at launch (Codex's developer instructions).
    */
-  spawn(environment: NodeJS.ProcessEnv, instructions?: string): { command: string; args: string[]; env: NodeJS.ProcessEnv; cleanup?: () => void };
+  spawn(environment: NodeJS.ProcessEnv, instructions?: string, usage?: (delta: HostUsage) => void): { command: string; args: string[]; env: NodeJS.ProcessEnv; cleanup?: () => void };
   /** A provider namespace the agent prepends to DSH gateway model ids. */
   externalModelPrefix?: string;
   /** The standard fork method copies the head, but this agent ignores historical fork boundaries. */
@@ -382,6 +383,7 @@ const fields = (form: Form) => form.fields.filter(field => !field.customFor);
 // ── Process ─────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 interface Handlers {
+  usage?(delta: HostUsage): void;
   update(notification: acp.SessionNotification): void;
   authStatus?(status: unknown): void;
   permission(request: acp.RequestPermissionRequest, signal: AbortSignal): Promise<acp.RequestPermissionResponse>;
@@ -389,6 +391,13 @@ interface Handlers {
   elicitationComplete(notification: acp.CompleteElicitationNotification): void;
   fault(cause: unknown): void;
 }
+// The local server prints a non-JSON banner with credentials before its first ACP response.
+async function* workbuddyOutput(stdout: Readable) {
+  for await (const line of createInterface({ input: stdout })) {
+    if (line.trimStart().startsWith('{')) yield Buffer.from(line + '\n');
+  }
+}
+
 /** One agent process and its connection; `initialize` has already succeeded when `connect` resolves. */
 class AcpProcess {
   readonly agent: ClientContext;
@@ -403,7 +412,7 @@ class AcpProcess {
     this.protocolVersion = protocolVersion;
   }
   static async connect(profile: AcpProfile, environment: NodeJS.ProcessEnv, cwd: string, handlers: Handlers, instructions?: string): Promise<AcpProcess> {
-    const { command, args, env, cleanup } = profile.spawn(environment, instructions);
+    const { command, args, env, cleanup } = profile.spawn(environment, instructions, handlers.usage);
     // stderr is not a protocol channel and may carry prompt text or credentials; it is discarded unless debugging asks for it.
     let child: ChildProcess;
     try { child = spawn(command, args, { cwd, env, stdio: ['pipe', 'pipe', limitsOf(profile).stderr ? 'inherit' : 'pipe'], windowsHide: true, detached: process.platform !== 'win32' }); }
@@ -411,7 +420,8 @@ class AcpProcess {
     if (cleanup) child.once('close', cleanup);
     child.stderr?.resume();
     const exited = new Promise<void>(resolve => { child.once('close', () => resolve()); child.once('error', () => resolve()); });
-    const wire = ndJsonStream(Writable.toWeb(child.stdin!) as WritableStream<Uint8Array>, Readable.toWeb(child.stdout!) as ReadableStream<Uint8Array>);
+    const stdout = profile.kind === 'workbuddy' ? Readable.from(workbuddyOutput(child.stdout!)) : child.stdout!;
+    const wire = ndJsonStream(Writable.toWeb(child.stdin!) as WritableStream<Uint8Array>, Readable.toWeb(stdout) as ReadableStream<Uint8Array>);
     const stream = { writable: wire.writable, readable: wire.readable.pipeThrough(new TransformStream<acp.AnyMessage, acp.AnyMessage>({ transform(message, controller) {
       // Bundled adapters predate the required command tag in SDK 2.1's v2 draft.
       if (profile.protocolVersion === 2) {
@@ -973,6 +983,7 @@ class AcpSession implements HarnessSession {
   #catalogs: Catalogs;
   readonly #additionalCatalog: HarnessModelCatalog;
   readonly #requestedThinking?: string;
+  readonly #readOnlyWorkBuddy: boolean;
   #modes: Opened['modes'];
   /** The `models` extension of session/new: per-model effort support, which no later update repeats. */
   readonly #models: unknown;
@@ -998,6 +1009,7 @@ class AcpSession implements HarnessSession {
     this.harnessId = harnessIdSchema.parse(options.profile.harnessId);
     this.#catalogs = catalogs; this.#additionalCatalog = options.additionalCatalog ?? { models: [], thinkingOptions: [] }; this.#modes = opened.modes; this.#models = record(opened as unknown).models;
     this.#requestedThinking = options.input.thinkingOptionId;
+    this.#readOnlyWorkBuddy = !!options.input.discussion && options.profile.kind === 'workbuddy';
     this.#commands = commands;
     this.capabilities = capabilitiesOf(process_.initialized.agentCapabilities, catalogs, options.profile);
     if (record(record(process_.initialized._meta).steering).supported === true) this.steer = input => this.#steer(input);
@@ -1018,6 +1030,7 @@ class AcpSession implements HarnessSession {
     const { profile, input } = options;
     const kind = profile.kind ?? profile.harnessId;
     if (kind === 'antigravity' && input.discussion && input.permissionModeId !== 'plan') throw new Error('Antigravity 只读会话需要计划模式');
+    if (kind === 'workbuddy' && input.discussion && input.permissionModeId !== 'plan') throw new Error('WorkBuddy 只读会话需要计划模式');
     if (isFullAccessOnly(kind)) {
       if (input.discussion) {
         if (input.permissionModeId !== 'plan') throw new Error('只读会话需要计划模式');
@@ -1046,7 +1059,7 @@ class AcpSession implements HarnessSession {
     const gatePolicy = gate ? input.permissionModeId : (kind === 'opencode' && managed && input.permissionModeId === 'default' ? 'allow-all' : undefined);
     const managedMcp = (kind === 'pi' || kind === 'opencode') && input.mcpServers?.length ? JSON.stringify(input.mcpServers) : undefined;
     const gateEnvironment = { DSH_PERMISSION_GATE: gatePolicy, ...(managedMcp ? { DSH_MCP_SERVERS: managedMcp } : {}) };
-    const process_ = await AcpProcess.connect(profile, { ...options.environment, ...gateEnvironment, DSH_PERMISSION_MODE: bypass ? 'bypassPermissions' : undefined, DSH_DISCUSSION_READ_ONLY: input.discussion ? '1' : undefined }, input.cwd, {
+    const process_ = await AcpProcess.connect(profile, { ...options.environment, ...gateEnvironment, DSH_PERMISSION_MODE: kind === 'workbuddy' ? input.permissionModeId : bypass ? 'bypassPermissions' : undefined, DSH_DISCUSSION_READ_ONLY: input.discussion ? '1' : undefined }, input.cwd, {
       update: notification => {
         if (session) { session.#notify(notification); return; }
         models.observe(notification);
@@ -1054,6 +1067,7 @@ class AcpSession implements HarnessSession {
         if (notification.sessionId === sessionId && notification.update.sessionUpdate === 'available_commands_update') commands = notification.update.availableCommands;
         else replay.push(notification);
       },
+      usage: delta => { if (session) session.#addUsage(delta); },
       authStatus: status => { if (session) session.#authChanged(status); else authStatus = status; },
       permission: (params, signal) => session ? session.#permission(params, signal) : Promise.resolve({ outcome: { outcome: 'cancelled' } }),
       elicitation: (params, signal) => session ? session.#elicitation(params, signal) : Promise.resolve({ action: 'cancel' }),
@@ -1124,6 +1138,7 @@ class AcpSession implements HarnessSession {
         await this.#setConfig('sandbox', true);
       }
     }
+    else if (profile.kind === 'workbuddy' && mode && !this.#catalogs.permissionModes?.modes.some(entry => entry.id === mode)) throw new Error('WorkBuddy 不支持该权限模式');
     else if (mode && this.#catalogs.permissionModes?.modes.some(entry => entry.id === mode) && mode !== this.#catalogs.currentMode) await this.#setMode(mode);
     for (const [id, value] of Object.entries(input.configValues ?? {})) {
       if (!supportsModelConfig(this.harnessId, this.#state.effectiveModel?.id ?? input.model?.id, id, profile.kind)) continue;
@@ -1192,7 +1207,7 @@ class AcpSession implements HarnessSession {
   async #steer(input: HostInput[]): Promise<HarnessResult<{ accepted: true }>> {
     if (!this.#active || this.#fault) return failed('invalidState', '当前没有可插入的原生轮次');
     try {
-      const result = record(await request(this.#process, '_session/steering', { sessionId: this.#sessionId, prompt: blocksOf(input, this.#profile.kind === 'opencode') }));
+      const result = record(await request(this.#process, '_session/steering', { sessionId: this.#sessionId, prompt: blocksOf(input, this.#profile.kind === 'opencode' || this.#profile.kind === 'workbuddy') }));
       // A definite refusal: nothing reached the native turn, so the caller may send it again.
       if (result.outcome !== 'injected') return failed('invalidState', '原生轮次已结束，插入未被接收');
       return { ok: true, value: { accepted: true } };
@@ -1251,6 +1266,7 @@ class AcpSession implements HarnessSession {
           return { ok: true, value: { completed: true } };
         }
         case 'permissionMode.select': {
+          if (this.#readOnlyWorkBuddy && command.permissionModeId !== 'plan') return failed('invalidRequest', '只读会话不能变更权限');
           if (!this.#catalogs.permissionModes?.modes.some(mode => mode.id === command.permissionModeId)) return failed('invalidRequest', 'Unknown permission mode');
           const currentMode = this.#catalogs.currentMode ?? this.#modes?.currentModeId ?? '';
           const restarts = this.#profile.permissionRestarts?.(currentMode, command.permissionModeId)
@@ -1293,6 +1309,11 @@ class AcpSession implements HarnessSession {
     }
     if ((this.#profile.kind ?? this.#profile.harnessId) === 'antigravity') {
       await this.#setConfig('mode', modeId);
+      return;
+    }
+    if (this.#profile.kind === 'workbuddy') {
+      await this.#setConfig('mode', modeId);
+      if (this.#catalogs.currentMode !== modeId) throw new Error('WorkBuddy 未确认权限变更');
       return;
     }
     if (this.#process.protocolVersion === 2) {
@@ -1358,7 +1379,7 @@ class AcpSession implements HarnessSession {
     if (this.#active) return failed('sessionBusy', 'Turn is active', true);
     if (command.continuation) return this.#continue(command.turnId);
     if (!command.input.some(part => part.type === 'image' ? part.base64Data.length > 0 : part.text.trim())) return failed('invalidRequest', 'A non-empty prompt is required');
-    const blocks = blocksOf(command.input, this.#profile.kind === 'opencode');
+    const blocks = blocksOf(command.input, this.#profile.kind === 'opencode' || this.#profile.kind === 'workbuddy');
     const lead = blocks[0];
     if (lead?.type === 'text' && this.#profile.skillInvocation) {
       // A slash-menu pick arrives as `/name …`; the agent may need its own spelling for an explicit skill mention.
@@ -1443,15 +1464,19 @@ class AcpSession implements HarnessSession {
     } else this.#finishPrompt(active, { stopReason: reason, ...(update.usage ? { usage: update.usage } : {}), ...(update._meta ? { _meta: update._meta } : {}) } as acp.PromptResponse);
   }
 
+  #addUsage(delta: HostUsage): void {
+    for (const key of ['inputTokens', 'outputTokens', 'cachedInputTokens', 'cacheWriteInputTokens'] as const) this.#totals[key] += delta[key] ?? 0;
+    this.#publishUsage({ ...delta, ...this.#totals, totalTokens: this.#totals.inputTokens + this.#totals.outputTokens }, this.#active?.hostId);
+  }
+
   #finishPrompt(active: ActiveTurn, response: acp.PromptResponse): void {
     if (response.usage) {
       // Both bundled adapters report inputTokens without cached tokens (codex-acp dist/index.js toTokenCount subtracts
       // cachedInputTokens; claude-agent-acp acp-agent.js accumulates Anthropic's cache-exclusive input_tokens), while
       // HostUsage counts cached input in inputTokens — usageDelta subtracts the buckets per turn. Fold them in here.
       const cachedInput = (response.usage.cachedReadTokens ?? 0) + (response.usage.cachedWriteTokens ?? 0);
-      this.#totals = { inputTokens: this.#totals.inputTokens + response.usage.inputTokens + cachedInput, cachedInputTokens: this.#totals.cachedInputTokens + (response.usage.cachedReadTokens ?? 0),
-        cacheWriteInputTokens: this.#totals.cacheWriteInputTokens + (response.usage.cachedWriteTokens ?? 0), outputTokens: this.#totals.outputTokens + response.usage.outputTokens };
-      this.#publishUsage({ ...this.#totals, totalTokens: this.#totals.inputTokens + this.#totals.outputTokens }, active.hostId);
+      this.#addUsage({ inputTokens: response.usage.inputTokens + cachedInput, cachedInputTokens: response.usage.cachedReadTokens ?? 0,
+        cacheWriteInputTokens: response.usage.cachedWriteTokens ?? 0, outputTokens: response.usage.outputTokens });
     }
     const failure = sessionFailure(response._meta);
     if (failure?.severity === 'error' && failure.connectionLost) { this.#faulted(error('processExited', failure.title, true)); return; }
@@ -1864,7 +1889,7 @@ class AcpSession implements HarnessSession {
     const active = this.#active;
     // An approval the agent needs for its own follow-up waits for the turn that shows it instead of being refused unseen.
     if (!active && this.#detached) return this.#detached.adopted.promise.then(() => this.#permission(params, signal));
-    if (!active || !this.#owns(params.sessionId) || !params.options.length || (this.#profile.kind === 'opencode' && this.#catalogs.currentMode === 'plan')) return Promise.resolve({ outcome: { outcome: 'cancelled' } });
+    if (!active || this.#readOnlyWorkBuddy || !this.#owns(params.sessionId) || !params.options.length || (this.#profile.kind === 'opencode' && this.#catalogs.currentMode === 'plan')) return Promise.resolve({ outcome: { outcome: 'cancelled' } });
     const meta = record(params._meta);
     const presentation = record(record(record(meta.jetbrains).air).permission ?? meta.permission);
     const command = commandOf(params.toolCall.rawInput);
@@ -1994,7 +2019,7 @@ class AcpSession implements HarnessSession {
 function blocksOf(input: HostInput[], joinText = false): acp.ContentBlock[] {
   const blocks = input.map(part => part.type === 'text' ? { type: 'text' as const, text: part.text } : { type: 'image' as const, mimeType: part.mimeType, data: part.base64Data });
   if (!joinText) return blocks;
-  // OpenCode puts newlines between text blocks on disk; keep the replay key equal to DSH's direct concatenation.
+  // OpenCode and WorkBuddy put newlines between text blocks on disk; keep the replay key equal to DSH's direct concatenation.
   const text = blocks.flatMap(block => block.type === 'text' ? [block.text] : []).join('');
   return [...(text ? [{ type: 'text' as const, text }] : []), ...blocks.filter(block => block.type === 'image')];
 }

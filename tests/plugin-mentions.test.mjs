@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { build } from 'esbuild';
+import { BUILTIN_EXTERNAL_HARNESSES } from '../dist/contracts.js';
 import { chromium } from '@playwright/test';
 
 // Runs the real client entry with only the `@` source's services present.
@@ -195,11 +196,17 @@ test('sidebar marks active turns as breathing, completed sessions as static, and
   await page.setContent(`<style>:root{--dsw-alias-state-business-primary:#4D6BFE;--dsw-alias-label-tertiary:#808080}${css}</style>
     <div data-hp-harness="opencode" data-hp-running=""><span><span>Native status</span></span></div>
     <div data-hp-harness="opencode"><span></span></div>
-    <div data-hp-harness="opencode" data-hp-closed=""><span></span></div>`);
+    <div data-hp-harness="opencode" data-hp-closed=""><span></span></div>
+    <div data-hp-harness="workbuddy" data-hp-running=""><span></span></div>
+    <div data-hp-harness="workbuddy"><span></span></div>
+    <div data-hp-harness="workbuddy" data-hp-closed=""><span></span></div>`);
   const openCodeColors=await page.locator('[data-hp-harness="opencode"]').evaluateAll(rows=>rows.map(row=>
    getComputedStyle(row.firstElementChild,'::before').backgroundColor));
   assert.deepEqual(openCodeColors,['rgb(77, 107, 254)','rgb(140, 124, 112)','rgb(128, 128, 128)'],
    'OpenCode uses a distinct running color even with reduced motion');
+  const workBuddyColors=await page.locator('[data-hp-harness="workbuddy"]').evaluateAll(rows=>rows.map(row=>
+   getComputedStyle(row.firstElementChild,'::before').backgroundColor));
+  assert.deepEqual(workBuddyColors,['rgb(77, 107, 254)','rgb(40, 120, 239)','rgb(128, 128, 128)']);
  } finally { await browser.close(); }
  assert.match(css,/\[data-hp-running\]>span:first-child>\*\{display:none\}/,'the breathing Harness logo replaces native running dots');
  assert.match(css,/\[data-hp-running\]>span:first-child::before\{animation:hp-logo-breathe 1\.4s ease-in-out infinite\}/);
@@ -465,9 +472,11 @@ test('the Harness settings page follows Agent presets in Settings and renders th
  // One settings switch (debug output waits in the folded Advanced group), one "shown" switch per built-in Harness and one
  // dispatch switch per Harness, DSH native included.
  assert.doesNotMatch(html,/setting\.acpStderr/);
- assert.equal((html.match(/role="switch"/g)??[]).length,13);
- assert.equal((html.match(/aria-label="dispatchEnabled"/g)??[]).length,6);
+ const builtinCount = 1 + BUILTIN_EXTERNAL_HARNESSES.length;
+ assert.equal((html.match(/role="switch"/g)??[]).length,1 + 2 * builtinCount);
+ assert.equal((html.match(/aria-label="dispatchEnabled"/g)??[]).length,builtinCount);
  assert.match(html,/placeholder="OpenCode"/);
+ assert.match(html,/placeholder="WorkBuddy"/);
  // Unwritable: every control is disabled and the page says why.
  const readOnly=renderToStaticMarkup(React.createElement(section.component,{useHarnessSettings:select=>select({...snapshot,writable:false}),form,t}));
  assert.match(readOnly,/settingsReadOnly/);assert.doesNotMatch(readOnly,/<input(?![^>]*disabled)/);

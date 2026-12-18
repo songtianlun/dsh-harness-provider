@@ -92,7 +92,7 @@ export function delegationInstructions(harnesses?: ReadonlyArray<{ id: string; l
   const others = harnesses?.filter(item => item.id !== 'dsh');
   const external = others?.length
     ? others.map(item => `${item.label}（${item.id}）`).join('、')
-    : harnesses ? '' : 'Codex（codex）、Claude Code（claude-code）、Antigravity（antigravity）、Pi（pi）、OpenCode（opencode）';
+    : harnesses ? '' : 'Codex（codex）、Claude Code（claude-code）、Antigravity（antigravity）、Pi（pi）、OpenCode（opencode）、WorkBuddy（workbuddy）';
   const offered = [native ? 'dsh（DSH 原生）' : '', external ? `外部 Harness：${external}` : ''].filter(Boolean).join('或');
   const exampleHarness = others?.[0]?.id ?? (native && harnesses ? 'dsh' : 'codex');
   // Leading blank line: the agent joins prompt blocks verbatim, so this stays apart from the user's last line.
