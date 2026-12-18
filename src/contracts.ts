@@ -48,6 +48,10 @@ export const supportsModelConfig = (harness: string, model: string | undefined, 
 };
 
 export type JsonValue = z.infer<ReturnType<typeof z.json>>;
+export const creditQuotaSchema = z.object({
+  kind: z.literal('credits'), source: z.literal('workbuddy'), plan: z.string().nullable(), resetsAt: z.string().nullable(),
+  remaining: z.number().nonnegative().nullable(), total: z.number().nonnegative().nullable(), used: z.number().nonnegative(),
+});
 export const modelStatusSchema = z.object({ status: z.enum(['green', 'yellow', 'red', 'gray']), updatedAt: z.string().optional() });
 export type ModelStatus = z.infer<typeof modelStatusSchema>;
 export const nativeSessionRefSchema = z.strictObject({

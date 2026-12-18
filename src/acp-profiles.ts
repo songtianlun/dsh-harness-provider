@@ -22,7 +22,7 @@ import type { AcpLimits, AcpProfile } from './acp-adapter.js';
 import { fetchOneApiQuota, type OneApiCredentials } from './oneapi-quota.js';
 import type { ComateModels } from './comate-models.js';
 import { opencodeConfig, OPENCODE_RELAY } from './opencode-config.js';
-import { workbuddyCommand, workbuddyRuntime } from './workbuddy.js';
+import { workbuddyCommand, workbuddyCredits, workbuddyRuntime } from './workbuddy.js';
 import { readAccount } from './pi-account-usage.mjs';
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -338,6 +338,7 @@ export function antigravityProfile(settings: SettingsSource = defaultSettings, e
 export function workbuddyProfile(settings: SettingsSource = defaultSettings, environment = process.env, dshModels?: ClaudeDshModels): AcpProfile {
   return {
     harnessId: 'workbuddy', kind: 'workbuddy', forkAtTurn: false, showThoughts: true, limits: limitsOf(settings),
+    inspectAccount: () => workbuddyCredits(withUserShellEnvironment({ ...environment })),
     isInstalled: () => {
       const env = withUserShellEnvironment({ ...environment });
       const bin = workbuddyCommand(env);

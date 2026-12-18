@@ -147,7 +147,8 @@ macOS 默认识别 `/Applications/WorkBuddy AI.app`。其他安装位置可用 `
 - 首次使用原生模型前请打开 WorkBuddy AI 并登录。插件从 `WORKBUDDY_CONFIG_DIR` 或 `~/.workbuddy-ai` 读取桌面产品快照，优先使用 `product-snapshots`，其次使用经过校验的 `cache`。无有效快照时只提供已配置的 DSH 外部模型，否则提示打开桌面应用。旧版 `~/.workbuddy` 历史文件不会自动迁移。
 - 模型名称、倍率、限时活动和套餐标记使用桌面配置，套餐权限由 WorkBuddy 校验。选中项跟随当前 DSH 会话，未指定时使用 ACP 返回的默认模型。旧版已选模型不在当前目录时需要重新选择。
 - 插件通过 `--serve --acp --acp-transport stdio` 启动，附带的 HTTP 服务只绑定 `127.0.0.1` 随机端口并启用密码认证。系统说明由 `--append-system-prompt` 传入。
-- 可选原生模型和 DSH 外部模型。外部模型通过本机 Chat Completions 网关调用，推理强度、用量和上下文窗口使用 DSH 模型信息。原生模式只显示 CLI 上报的数据，不推算订阅余额。
+- 可选原生模型和 DSH 外部模型。外部模型通过本机 Chat Completions 网关调用，推理强度、用量和上下文窗口使用 DSH 模型信息。选择外部模型时显示对应服务商的额度。
+- 使用原生模型时，输入栏显示 WorkBuddy 剩余积分，点击查看总积分、已用积分及账号返回的套餐或重置时间。每轮结束后刷新，页面每 60 秒同步。需保持 WorkBuddy AI 桌面端运行并登录，插件通过本机 `python3` 调用应用内置的 `workbuddy_ipc` 客户端。无法查询时隐藏入口，余额为零时显示 0 积分。
 - 默认使用原生 `default` 审批。只读讨论使用 `plan`，工具限于 Read、Glob、Grep，禁用额外 MCP 工具。托管会话使用 `fullAccess`。
 - 运行真实 CLI 回归用例时设置 `WORKBUDDY_TEST_BIN` 为上述入口路径。测试使用临时目录和模拟模型。
 

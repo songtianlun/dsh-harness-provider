@@ -247,3 +247,55 @@ test('真实 WorkBuddy：原生目录、外部模型、关闭再恢复轮次一�
   assert.equal(usage?.totalTokens, 19);
   assert.equal(usage?.contextWindowTokens, 64000);
 });
+
+test('WorkBuddy 通过桌面 IPC 查询个人与企业积分，拒绝不完整或错误的余额', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'wb-credits-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const cli = join(home, 'cli'), bin = join(cli, 'bin', 'codebuddy');
+  const library = join(home, 'resources/plugins/workbuddy-builtin/skills/library');
+  const dir = join(home, '.workbuddy-ai');
+  for (const folder of [join(cli, 'bin'), library, join(dir, 'storage/skeleton'), join(dir, 'wbipc')]) await mkdir(folder, { recursive: true });
+  await writeFile(bin, '');
+  await writeFile(join(cli, 'product.json'), JSON.stringify(product));
+  await writeFile(join(dir, 'wbipc/endpoint.json'), '{}');
+  await writeFile(join(library, 'workbuddy_ipc.py'), `
+import base64, json, os
+class Client:
+    def __enter__(self): return self
+    def __exit__(self, *args): pass
+    def get_pipe(self, name):
+        assert name == 'wb.request'
+        return self
+    def invoke(self, method, params, timeout):
+        assert method == 'http.fetch' and 0 < timeout <= 10
+        assert params['method'] == 'POST' and base64.b64decode(params['body_b64']) == b'{}'
+        assert 'authorization' not in str(params).lower()
+        with open(os.path.join(os.environ['WORKBUDDY_CONFIG_DIR'], 'reply.json')) as f:
+            path, response = json.load(f)
+        assert params['path'] == path
+        return dict(status=200, body_b64=base64.b64encode(json.dumps(response).encode()).decode())
+def connect(client_id, client_kind):
+    assert client_id == 'dsh-harness-provider'
+    return Client()
+`);
+  const environment = { HOME: home, WORKBUDDY_BIN: bin, PATH: process.env.PATH };
+  const adapter = new AcpAdapter({ profile: profiles.workbuddyProfile(undefined, environment), environment });
+  t.after(() => adapter.close());
+  const read = async (data, enterprise = false, code = 0) => {
+    await writeFile(join(dir, 'storage/skeleton/account-snapshot.json'), JSON.stringify({ primary: enterprise ? { enterpriseId: 'org' } : {} }));
+    const path = enterprise ? '/v2/billing/meter/get-enterprise-user-usage' : '/billing/meter/get-user-resource-summary';
+    await writeFile(join(dir, 'reply.json'), JSON.stringify([path, { code, data }]));
+    return adapter.inspectAccount();
+  };
+  const pack = { CycleTotalCapacity: '25', CycleRemainCapacity: '20.25', CycleUsedCapacity: '4.75' };
+  assert.deepEqual(await read({ SubscriptionPackageName: 'Pro', Packages: [pack, { CycleTotalCapacity: 5, CycleRemainCapacity: 2, CycleUsedCapacity: 3 }] }),
+    { kind: 'credits', source: 'workbuddy', remaining: 22.25, total: 30, used: 7.75, plan: 'Pro', resetsAt: null });
+  assert.equal((await read({ Packages: [] })).remaining, 0);
+  assert.equal(await read({ Packages: [pack, {}] }), null);
+  assert.equal(await read({ Packages: [pack] }, false, 401), null);
+  const reset = '2027-01-01T00:00:00.000Z';
+  assert.deepEqual(await read({ data: { limitNum: 90, credit: 32, cycleResetTime: reset } }, true),
+    { kind: 'credits', source: 'workbuddy', total: 90, used: 32, remaining: 58, resetsAt: reset, plan: null });
+  assert.equal((await read({ limitNum: -1, credit: 3 }, true)).remaining, null);
+  assert.equal(await read({ limitNum: 100, credit: 'bad' }, true), null);
+});

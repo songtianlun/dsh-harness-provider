@@ -2795,7 +2795,7 @@ export class HarnessService extends TypertRemoteService {
           const model = binding.model ?? (inspection && !('error' in inspection) ? inspection.catalog.defaultModel : undefined);
           if (!model || !modelValue(model).startsWith(prefix)) return null;
         }
-        return this.harnessQuota(binding.harness)?.read() ?? null;
+        return this.harnessQuota(binding.harness)?.read(kind === 'workbuddy' ? 60_000 : undefined) ?? null;
       }
     }
     if (!agent) return null; // An unloaded Team member's own route is read again once it runs.
@@ -3093,6 +3093,7 @@ const SEAT_QUOTA_REFRESH_MS = 60_000;
  */
 export class HarnessQuotaCache {
   #entry?: { value: Quota };
+  #lastProbe = 0;
   #refreshing?: Promise<Quota>;
   #generation = 0;
   #supplied = false;
@@ -3108,13 +3109,13 @@ export class HarnessQuotaCache {
     private readonly extra?: () => Promise<QuotaWindow | null>) {}
 
   /** The cached quota with passed resets applied; with none, waits for one probe that concurrent reads share. */
-  read(): Promise<Quota> {
+  read(maxAgeMs = Infinity): Promise<Quota> {
     const extra = this.#extra;
     const now = this.now();
     const resetsAt = extra?.window?.resetsAt ? Date.parse(extra.window.resetsAt) : NaN;
     // A fetch after the reset has already checked this boundary, even if the server still reports it.
     if (!extra || now - extra.fetchedAt >= SEAT_QUOTA_REFRESH_MS || (extra.fetchedAt < resetsAt && resetsAt <= now)) this.#refreshExtra();
-    const quota = this.#entry ? Promise.resolve(this.#entry.value) : this.#refreshing ?? this.#refresh();
+    const quota = this.#entry && now - this.#lastProbe < maxAgeMs ? Promise.resolve(this.#entry.value) : this.#refreshing ?? this.#refresh();
     return quota.then(value => settleResets(this.#withExtra(value), this.now()));
   }
 
@@ -3189,14 +3190,17 @@ export class HarnessQuotaCache {
   }
 
   #refresh(): Promise<Quota> {
+    const startedAt = this.now();
     const generation = this.#generation;
     const refreshing = this.probe().then(value => {
       if (generation !== this.#generation) return;
       if (value?.kind === 'windows' && this.#pushed) value = this.#mergePushedWindows(value, this.#pushed);
       if (value !== null) this.#pushed = undefined;
       if (value === null && this.#entry?.value?.kind === 'windows') return;
+      const clearedCredits = this.#entry?.value?.kind === 'credits' && value === null;
+      this.#lastProbe = startedAt;
       this.#entry = { value };
-      if (value !== null) this.#changed();
+      if (value !== null || clearedCredits) this.#changed();
     }, () => { if (generation === this.#generation) this.#entry ??= { value: null }; })
       .then(() => generation === this.#generation ? settleResets(this.#entry!.value, this.now()) : null).finally(() => {
         if (this.#refreshing !== refreshing) return;

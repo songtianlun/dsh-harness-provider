@@ -202,3 +202,16 @@ test('reclaude 席位窗口在 Claude 推送接管后仍每轮刷新，失败保
   seat = 50; resetsAt = null; cache.reset(); await cache.read(); await drain();
   assert.equal((await cache.read()).windows.at(-1).amount.used, '50', '账户切换后重新读取席位'); assert.equal(probes, 2);
 });
+
+test('WorkBuddy 首次未连接后可重新读取积分，并发轮询共用查询，断开后清空', async () => {
+  let now = 0, calls = 0;
+  const credits = { kind: 'credits', source: 'workbuddy', remaining: 25, total: 25, used: 0, plan: null, resetsAt: null };
+  const cache = new HarnessQuotaCache(async () => ++calls === 2 ? credits : null, () => now);
+  assert.equal(await cache.read(60_000), null);
+  now = 60_000;
+  assert.deepEqual(await Promise.all([cache.read(60_000), cache.read(60_000)]), [credits, credits]);
+  assert.equal(calls, 2);
+  cache.invalidate();
+  await drain();
+  assert.equal(await cache.read(60_000), null);
+});

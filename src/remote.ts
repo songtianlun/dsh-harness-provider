@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { InvocationDescriptor } from '@deepseek-ai/dsh-typert-protocol';
-import { EXTERNAL_HARNESS_ID_PATTERN, HARNESS_SELECTION_PATTERN, modelStatusSchema } from './contracts.js';
+import { EXTERNAL_HARNESS_ID_PATTERN, HARNESS_SELECTION_PATTERN, creditQuotaSchema, modelStatusSchema } from './contracts.js';
 
 /** The profile entry id `cordis.patch.yml` installs this plugin under; DSH Settings addresses its form by it. */
 export const SETTINGS_ENTRY = 'harness-plugin';
@@ -95,6 +95,7 @@ export const quotaWindowSchema = z.object({
 });
 /** Account quota of whatever serves the session's model: rolling windows, a prepaid balance, or nothing known. */
 export const quotaSchema = z.discriminatedUnion('kind', [
+  creditQuotaSchema,
   z.object({ kind: z.literal('windows'), source: z.string(), plan: z.string().nullable(), windows: z.array(quotaWindowSchema) }),
   z.object({ kind: z.literal('balance'), source: z.string(), currency: z.string(), total: z.string(), granted: z.string(), toppedUp: z.string(), multipliers: z.record(z.string(), z.number()).optional(), modelStatuses: z.record(z.string(), modelStatusSchema).optional(), selectedModel: z.string().optional() }),
   z.object({ kind: z.literal('multipliers'), source: z.string(), multipliers: z.record(z.string(), z.number()), modelStatuses: z.record(z.string(), modelStatusSchema).optional(), selectedModel: z.string().optional() }),

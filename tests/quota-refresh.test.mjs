@@ -608,3 +608,34 @@ test('WorkBuddy 旧档位提示重选，零倍率选项提交实际模型 ID', a
   assert.equal(await trigger.innerText(), 'Flash');
  } finally { await browser.close(); }
 });
+
+test('WorkBuddy 额度入口展示剩余积分与套餐，零余额与不限额不混淆', async () => {
+ const browser = await chromium.launch({ headless: true });
+ try {
+  const page = await browser.newPage({ viewport: { width: 390, height: 460 } });
+  page.setDefaultTimeout(3000);
+  await page.setContent('<div id="root" style="position:fixed;bottom:24px;left:24px"></div>');
+  await page.addScriptTag({ content: await clientBundle() });
+  await page.evaluate(() => {
+   const { createElement, createRoot, QuotaChip, styles, zh, en } = window.HarnessProvider;
+   document.head.append(Object.assign(document.createElement('style'), { textContent: styles }));
+   const root = createRoot(document.getElementById('root'));
+   window.renderCredits = (remaining, locale = zh) => root.render(createElement(QuotaChip, {
+    quota: { kind: 'credits', source: 'workbuddy', remaining, total: remaining == null ? null : 25, used: 25 - (remaining ?? 0), plan: 'Pro', resetsAt: null },
+    t: (key, args) => Object.entries(args ?? {}).reduce((s, [k, v]) => s.replace('{' + k + '}', v), locale[key]),
+   }));
+   window.renderCredits(20.25);
+  });
+  const button = page.getByRole('button');
+  await button.click();
+  assert.match(await button.innerText(), /20.25\s*积分/);
+  const dialog = page.getByRole('dialog');
+  const detail = await dialog.innerText();
+  for (const value of ['积分余额', '4.75', '25', 'WorkBuddy', 'Pro']) assert.ok(detail.includes(value), detail);
+  assert.doesNotMatch(detail, /[$¥%]/);
+  await page.evaluate(() => window.renderCredits(0));
+  await button.filter({ hasText: /^0\s*积分/ }).waitFor();
+  await page.evaluate(() => window.renderCredits(null, window.HarnessProvider.en));
+  await button.filter({ hasText: 'Unlimited' }).waitFor();
+ } finally { await browser.close(); }
+});

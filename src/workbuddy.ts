@@ -1,8 +1,10 @@
-import { readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { z } from 'zod';
-import type { HarnessModel } from './contracts.js';
+import { creditQuotaSchema, type HarnessModel } from './contracts.js';
 
 // WorkBuddy AI ships an executable named codebuddy. A standalone installation is a different product.
 export function workbuddyCommand(env: NodeJS.ProcessEnv) {
@@ -62,9 +64,13 @@ function rate(value?: string) {
   return whole + '.' + fraction.padEnd(2, '0') + '×';
 }
 
-export function workbuddyRuntime(env: NodeJS.ProcessEnv, external: boolean) {
+function workbuddyPaths(env: NodeJS.ProcessEnv) {
   const folder = env.WORKBUDDY_DATA_FOLDER_NAME?.trim() || '.workbuddy-ai';
-  const dir = env.WORKBUDDY_CONFIG_DIR?.trim() || join(env.HOME || homedir(), folder);
+  return { folder, dir: env.WORKBUDDY_CONFIG_DIR?.trim() || join(env.HOME || homedir(), folder) };
+}
+
+export function workbuddyRuntime(env: NodeJS.ProcessEnv, external: boolean) {
+  const { dir, folder } = workbuddyPaths(env);
   const snapshot = desktopProduct(dir);
   if (!snapshot && !external) throw Object.assign(new Error('未找到有效的 WorkBuddy AI 产品配置，请先打开桌面应用并登录后重试。'), { code: 'authenticationRequired' });
   for (const key of Object.keys(env)) if (key.startsWith('CODEBUDDY_') || key.startsWith('ACC_PRODUCT_CONFIG')) delete env[key];
@@ -98,4 +104,54 @@ export function workbuddyRuntime(env: NodeJS.ProcessEnv, external: boolean) {
       return [{ ...model, label: item.name, ...(billingLabel ? { billingLabel } : {}) }];
     });
   };
+}
+
+// Use the desktop's own authenticated pipe. Login tokens and IPC tickets stay inside its client.
+const queryCredits = `
+import base64, json, sys
+sys.path.insert(0, sys.argv[1])
+from workbuddy_ipc import connect
+with connect(client_id="dsh-harness-provider", client_kind="plugin") as client:
+    reply = client.get_pipe("wb.request").invoke("http.fetch", {
+        "method": "POST", "path": sys.argv[2], "headers": {"content-type": "application/json"}, "body_b64": "e30="
+    }, timeout=7)
+    if reply["status"] == 200:
+        sys.stdout.buffer.write(base64.b64decode(reply["body_b64"], validate=True))
+`;
+
+const amount = z.union([z.number(), z.string().regex(/^\d+(?:\.\d+)?$/)]).transform(Number).pipe(z.number().finite().nonnegative());
+const summary = z.object({
+  SubscriptionPackageName: z.string().optional(),
+  Packages: z.array(z.object({ CycleRemainCapacity: amount, CycleTotalCapacity: amount, CycleUsedCapacity: amount })),
+});
+const enterpriseUsage = z.object({
+  limitNum: z.union([z.literal(-1), amount]), credit: amount, cycleResetTime: z.union([z.string(), z.number()]).nullish(),
+});
+
+export async function workbuddyCredits(env: NodeJS.ProcessEnv) {
+  const bin = workbuddyCommand(env);
+  const { dir } = workbuddyPaths(env);
+  if (!bin || !existsSync(join(dir, 'wbipc/endpoint.json'))) return null;
+  const library = join(dirname(bin), '../../resources/plugins/workbuddy-builtin/skills/library');
+  try {
+    const account = JSON.parse(readFileSync(join(dir, 'storage/skeleton/account-snapshot.json'), 'utf8')).primary;
+    const enterprise = !!account.enterpriseId;
+    const path = enterprise ? '/v2/billing/meter/get-enterprise-user-usage' : '/billing/meter/get-user-resource-summary';
+    const { stdout } = await promisify(execFile)('python3', ['-ISB', '-c', queryCredits, library, path], {
+      env: { HOME: env.HOME, PATH: env.PATH, WORKBUDDY_CONFIG_DIR: dir }, timeout: 10_000,
+    });
+    const response = JSON.parse(stdout);
+    if (response.code !== 0) return null;
+    const base = { kind: 'credits', source: 'workbuddy', plan: null, resetsAt: null };
+    if (enterprise) {
+      const { limitNum, credit, cycleResetTime } = enterpriseUsage.parse(response.data?.data ?? response.data);
+      const reset = cycleResetTime ? new Date(cycleResetTime) : null;
+      return creditQuotaSchema.parse({ ...base, total: limitNum === -1 ? null : limitNum, used: credit,
+        remaining: limitNum === -1 ? null : Math.max(0, limitNum - credit), resetsAt: reset?.toJSON() ?? null });
+    }
+    const { Packages, SubscriptionPackageName } = summary.parse(response.data);
+    const sum = (key: keyof typeof Packages[number]) => Packages.reduce((n, item) => n + item[key], 0);
+    return creditQuotaSchema.parse({ ...base, plan: SubscriptionPackageName?.trim() || null,
+      total: sum('CycleTotalCapacity'), used: sum('CycleUsedCapacity'), remaining: sum('CycleRemainCapacity') });
+  } catch { return null; }
 }

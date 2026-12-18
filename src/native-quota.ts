@@ -1,10 +1,11 @@
 import { z } from 'zod';
-import type { ModelStatus } from './contracts.js';
+import type { creditQuotaSchema, ModelStatus } from './contracts.js';
 
 /** Account quota view shared with the client contract (remote.ts quotaSchema). */
 /** `amount`: a window metered in US dollars (reclaude's carpool seat), as decimal strings. */
 export type QuotaWindow = { id: string; label: string; usedPercent: number; resetsAt: string | null; amount?: { used: string; limit: string } };
 export type Quota =
+  | z.infer<typeof creditQuotaSchema>
   | { kind: 'windows'; source: string; plan: string | null; windows: QuotaWindow[] }
   | { kind: 'balance'; source: string; currency: string; total: string; granted: string; toppedUp: string; multipliers?: Record<string, number>; modelStatuses?: Record<string, ModelStatus>; selectedModel?: string }
   | { kind: 'multipliers'; source: string; multipliers: Record<string, number>; modelStatuses?: Record<string, ModelStatus>; selectedModel?: string }

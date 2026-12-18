@@ -121,6 +121,7 @@ const zh = {
   'mode.agent-full-access': '完全权限', 'mode.agent': '自动审批', 'mode.read-only': '逐项审批',
   contextAria: '上下文', contextUsed: '上下文已用', contextWindow: '模型窗口', sessionTotal: '本会话累计',
   quotaAria: '额度', quotaUsed: '已用', quotaLeft: '剩余', quotaReset: '{time} 重置', balance: '余额', balanceTotal: '账户余额',
+  creditBalance: '积分余额', creditTotal: '总积分', creditUnit: '{value} 积分', unlimitedCredits: '不限积分',
   balanceTopped: '充值余额', balanceGranted: '赠送余额', quotaSource: '{source} · {sync}',
   'sync.poll': '每 60 秒同步', 'sync.turn': '每轮对话后同步',
   'window.five_hour': '5 小时', 'window.seven_day': '本周', 'window.weekly': '本周', 'window.monthly': '本月', 'window.month_total': '月度总额度', 'window.month_code': '月度编程额度', 'window.unknown': '额度',
@@ -217,6 +218,7 @@ const en: Record<keyof typeof zh,string> = {
   'mode.agent-full-access':'Full access', 'mode.agent':'Approve for me', 'mode.read-only':'Ask for approval',
   contextAria:'Context', contextUsed:'Context used', contextWindow:'Model window', sessionTotal:'Session total',
   quotaAria:'Quota', quotaUsed:'Used', quotaLeft:'Left', quotaReset:'Resets {time}', balance:'Balance', balanceTotal:'Account balance',
+  creditBalance:'Credit balance', creditTotal:'Total credits', creditUnit:'{value} credits', unlimitedCredits:'Unlimited',
   balanceTopped:'Topped up', balanceGranted:'Granted', quotaSource:'{source} · {sync}',
   'sync.poll':'synced every 60s', 'sync.turn':'synced per turn',
   'window.five_hour':'5-hour', 'window.seven_day':'Weekly', 'window.weekly':'Weekly', 'window.monthly':'Monthly', 'window.month_total':'Monthly total', 'window.month_code':'Monthly coding', 'window.unknown':'Quota',
@@ -989,9 +991,9 @@ export function NativeModelLabel({ sessionId, provider, model, placement, readQu
   }) {
   const quota = usePolled<Quota>(() => provider.id === 'baidu-oneapi' ? readQuota(sessionId, provider.id) : Promise.resolve(null),
     60_000, [sessionId, provider.id]);
-  const multiplier = placement !== 'trigger' && quota && quota.kind !== 'windows' ? quota.multipliers?.[model.id] : undefined;
+  const multiplier = placement !== 'trigger' && quota && 'multipliers' in quota ? quota.multipliers?.[model.id] : undefined;
   const status = placement !== 'trigger' && provider.id === 'baidu-oneapi'
-    ? (quota && quota.kind !== 'windows' ? quota.modelStatuses?.[model.id] : undefined) ?? { status: 'gray' as const }
+    ? (quota && 'modelStatuses' in quota ? quota.modelStatuses?.[model.id] : undefined) ?? { status: 'gray' as const }
     : undefined;
   const badge = model.badge && <Tag tone={model.badge.tone}>{resolveText(model.badge.text)}</Tag>;
   return <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, maxWidth: '100%' }}>
@@ -1006,6 +1008,7 @@ export function NativeModelLabel({ sessionId, provider, model, placement, readQu
 // ---- quota chip: five-hour remaining capacity (or the balance), with all windows in the panel ----
 /** Classify consumed capacity: quota remaining <=30% / <=10%, context used >=70% / >=90%. */
 const tier = (percent: number) => percent >= 90 ? ' hp-danger' : percent >= 70 ? ' hp-warn' : '';
+const creditFormat = new Intl.NumberFormat('en-US', { maximumFractionDigits: 8 });
 const balanceFormat = new Intl.NumberFormat('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2, useGrouping: false });
 // Intl accepts decimal strings directly, preserving precision when rounding the display.
 const balanceText = (value: string) => balanceFormat.format(value as `${number}`);
@@ -1016,15 +1019,27 @@ function QuotaChip({ quota, t }: { quota: Quota | undefined; t: T }) {
   useDismiss(open, close, root);
   const popover = useOnScreen<HTMLDivElement>([open, quota?.kind]);
   if (!quota) return null;
-  const selectedModel = quota.kind !== 'windows' ? quota.selectedModel : undefined;
-  const multiplier = quota.kind !== 'windows' && selectedModel ? quota.multipliers?.[selectedModel] : undefined;
-  const status = quota.kind !== 'windows' && selectedModel
-    ? quota.modelStatuses?.[selectedModel] ?? (quota.source === 'baidu-oneapi' ? { status: 'gray' as const } : undefined) : undefined;
+  const rates = quota.kind === 'multipliers' || quota.kind === 'balance' ? quota : undefined;
+  const selectedModel = rates?.selectedModel;
+  const multiplier = selectedModel ? rates?.multipliers?.[selectedModel] : undefined;
+  const status = selectedModel ? rates?.modelStatuses?.[selectedModel] ?? (quota.source === 'baidu-oneapi' ? { status: 'gray' as const } : undefined) : undefined;
   let trigger: ReactNode, panel: ReactNode, level = '';
   if (quota.kind === 'multipliers') {
     // Rates alone say nothing about a model the gateway does not price.
     if (multiplier == null) return null;
     trigger = <>{icons.wallet}<span>{t('modelRates')}</span></>;
+  } else if (quota.kind === 'credits') {
+    const remaining = quota.remaining === null ? t('unlimitedCredits') : t('creditUnit', { value: creditFormat.format(quota.remaining) });
+    const reset = clock(quota.resetsAt);
+    trigger = <>{icons.wallet}<span>{remaining}</span></>;
+    panel = <>
+      <div className="hp-panel-head"><span className="hp-panel-icon">{icons.wallet}</span><span className="hp-panel-title">{t('creditBalance')}</span><span className="hp-figure">{remaining}</span></div>
+      <dl className="hp-rows">
+        {quota.total !== null && <div className="hp-row"><dt>{t('creditTotal')}</dt><dd>{creditFormat.format(quota.total)}</dd></div>}
+        <div className="hp-row"><dt>{t('quotaUsed')}</dt><dd>{creditFormat.format(quota.used)}</dd></div>
+      </dl>
+      {reset && <div className="hp-muted">{t('quotaReset', { time: reset })}</div>}
+    </>;
   } else if (quota.kind === 'balance') {
     const total = balanceText(quota.total);
     trigger = <>{icons.wallet}<span><span className="hp-quota-word">{t('balance')} </span>{quota.currency === 'CNY' ? '¥' : '$'}{total}</span></>;
@@ -1067,9 +1082,9 @@ function QuotaChip({ quota, t }: { quota: Quota | undefined; t: T }) {
   const sourceMeta = knownHarnessMeta.get(quota.source);
   const isBuiltinExternal = (BUILTIN_EXTERNAL_HARNESSES as readonly string[]).includes(quota.source);
   const isExternalSource = isBuiltinExternal || Boolean(sourceMeta && sourceMeta.kind !== 'dsh');
-  const sourceName = !isBuiltinExternal && sourceMeta && sourceMeta.kind !== 'dsh' ? sourceMeta.label : quota.source;
-  const foot = t('quotaSource', { source: quota.kind === 'windows' && quota.plan ? `${sourceName} · ${quota.plan}` : sourceName,
-    sync: isExternalSource ? t('sync.turn') : t('sync.poll') });
+  const sourceName = quota.kind === 'credits' ? 'WorkBuddy' : !isBuiltinExternal && sourceMeta && sourceMeta.kind !== 'dsh' ? sourceMeta.label : quota.source;
+  const foot = t('quotaSource', { source: 'plan' in quota && quota.plan ? `${sourceName} · ${quota.plan}` : sourceName,
+    sync: isExternalSource && quota.kind !== 'credits' ? t('sync.turn') : t('sync.poll') });
   return <div ref={root} className="hp-anchor">
     <button type="button" className={`hp-chip${level}`} aria-label={t('quotaAria')} aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen(v => !v)}>
       {trigger}<Chevron open={open} />
