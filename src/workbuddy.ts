@@ -135,30 +135,74 @@ const enterpriseUsage = z.object({
   limitNum: z.union([z.literal(-1), amount]), credit: amount, cycleResetTime: z.union([z.string(), z.number()]).nullish(),
 });
 
-export async function workbuddyCredits(env: NodeJS.ProcessEnv) {
+const cliAuth = z.object({
+  account: z.object({ uid: z.string().optional(), enterpriseId: z.string().optional() }).optional(),
+  auth: z.object({ accessToken: z.string().min(1), domain: z.string().min(1), expiresAt: z.number().optional() }),
+});
+
+function cliAuthPath(dir: string) {
+  const home = join(dir, 'dsh-cli-home');
+  for (const base of [
+    join(home, 'Library', 'Application Support', 'CodeBuddyExtension'),
+    join(home, 'AppData', 'Local', 'CodeBuddyExtension'),
+    join(home, '.local', 'share', 'CodeBuddyExtension'),
+  ]) {
+    const path = join(base, 'Data', 'Public', 'auth', 'workbuddy-desktop-ai.info');
+    if (existsSync(path)) return path;
+  }
+}
+
+function creditsFrom(response: unknown, enterprise: boolean) {
+  const body = z.object({ code: z.number(), data: z.unknown() }).passthrough().parse(response);
+  if (body.code !== 0) return null;
+  const base = { kind: 'credits' as const, source: 'workbuddy' as const, plan: null, resetsAt: null };
+  if (enterprise) {
+    const { limitNum, credit, cycleResetTime } = enterpriseUsage.parse((body.data as { data?: unknown } | null)?.data ?? body.data);
+    const reset = cycleResetTime ? new Date(cycleResetTime) : null;
+    return creditQuotaSchema.parse({ ...base, total: limitNum === -1 ? null : limitNum, used: credit,
+      remaining: limitNum === -1 ? null : Math.max(0, limitNum - credit), resetsAt: reset?.toJSON() ?? null });
+  }
+  const { Packages, SubscriptionPackageName } = summary.parse(body.data);
+  const sum = (key: keyof typeof Packages[number]) => Packages.reduce((n, item) => n + item[key], 0);
+  return creditQuotaSchema.parse({ ...base, plan: SubscriptionPackageName?.trim() || null,
+    total: sum('CycleTotalCapacity'), used: sum('CycleUsedCapacity'), remaining: sum('CycleRemainCapacity') });
+}
+
+async function directCredits(dir: string, fetchImpl: typeof fetch) {
+  const path = cliAuthPath(dir);
+  if (!path) return null;
+  const { account, auth } = cliAuth.parse(JSON.parse(readFileSync(path, 'utf8')));
+  if (auth.expiresAt !== undefined && auth.expiresAt <= Date.now()) return null;
+  const domain = auth.domain.trim();
+  if (!/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/i.test(domain)) return null;
+  const uid = account?.uid?.trim(), enterpriseId = account?.enterpriseId?.trim();
+  const headers: Record<string, string> = {
+    Accept: 'application/json', 'Content-Type': 'application/json', Authorization: `Bearer ${auth.accessToken}`,
+    'X-Domain': domain, ...(uid ? { 'X-User-Id': uid } : {}),
+    ...(enterpriseId ? { 'X-Enterprise-Id': enterpriseId, 'X-Tenant-Id': enterpriseId } : {}),
+  };
+  const response = await fetchImpl(`https://${domain}${enterpriseId ? '/v2/billing/meter/get-enterprise-user-usage' : '/billing/meter/get-user-resource-summary'}`, {
+    method: 'POST', headers, body: '{}', redirect: 'error', signal: AbortSignal.timeout(10_000),
+  });
+  if (!response.ok) return null;
+  return creditsFrom(await response.json(), !!enterpriseId);
+}
+
+async function desktopCredits(env: NodeJS.ProcessEnv, dir: string) {
   const bin = workbuddyCommand(env);
-  const { dir } = workbuddyPaths(env);
   if (!bin || !existsSync(join(dir, 'wbipc/endpoint.json'))) return null;
   const library = join(dirname(bin), '../../resources/plugins/workbuddy-builtin/skills/library');
-  try {
-    const account = JSON.parse(readFileSync(join(dir, 'storage/skeleton/account-snapshot.json'), 'utf8')).primary;
-    const enterprise = !!account.enterpriseId;
-    const path = enterprise ? '/v2/billing/meter/get-enterprise-user-usage' : '/billing/meter/get-user-resource-summary';
-    const { stdout } = await promisify(execFile)('python3', ['-ISB', '-c', queryCredits, library, path], {
-      env: { HOME: env.HOME, PATH: env.PATH, WORKBUDDY_CONFIG_DIR: dir }, timeout: 10_000,
-    });
-    const response = JSON.parse(stdout);
-    if (response.code !== 0) return null;
-    const base = { kind: 'credits', source: 'workbuddy', plan: null, resetsAt: null };
-    if (enterprise) {
-      const { limitNum, credit, cycleResetTime } = enterpriseUsage.parse(response.data?.data ?? response.data);
-      const reset = cycleResetTime ? new Date(cycleResetTime) : null;
-      return creditQuotaSchema.parse({ ...base, total: limitNum === -1 ? null : limitNum, used: credit,
-        remaining: limitNum === -1 ? null : Math.max(0, limitNum - credit), resetsAt: reset?.toJSON() ?? null });
-    }
-    const { Packages, SubscriptionPackageName } = summary.parse(response.data);
-    const sum = (key: keyof typeof Packages[number]) => Packages.reduce((n, item) => n + item[key], 0);
-    return creditQuotaSchema.parse({ ...base, plan: SubscriptionPackageName?.trim() || null,
-      total: sum('CycleTotalCapacity'), used: sum('CycleUsedCapacity'), remaining: sum('CycleRemainCapacity') });
-  } catch { return null; }
+  const account = JSON.parse(readFileSync(join(dir, 'storage/skeleton/account-snapshot.json'), 'utf8')).primary;
+  const enterprise = !!account.enterpriseId;
+  const path = enterprise ? '/v2/billing/meter/get-enterprise-user-usage' : '/billing/meter/get-user-resource-summary';
+  const { stdout } = await promisify(execFile)('python3', ['-ISB', '-c', queryCredits, library, path], {
+    env: { HOME: env.HOME, PATH: env.PATH, WORKBUDDY_CONFIG_DIR: dir }, timeout: 10_000,
+  });
+  return creditsFrom(JSON.parse(stdout), enterprise);
+}
+
+export async function workbuddyCredits(env: NodeJS.ProcessEnv, fetchImpl: typeof fetch = fetch) {
+  const { dir } = workbuddyPaths(env);
+  try { const credits = await directCredits(dir, fetchImpl); if (credits) return credits; } catch { /* Fall back to the desktop pipe. */ }
+  try { return await desktopCredits(env, dir); } catch { return null; }
 }

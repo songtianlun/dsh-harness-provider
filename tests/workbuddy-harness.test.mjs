@@ -3,7 +3,7 @@ import { createServer } from 'node:http';
 import { test } from 'node:test';
 import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { AcpAdapter } from '../dist/acp-adapter.js';
 import * as profiles from '../dist/acp-profiles.js';
 import { ClaudeDshModels, dshModelId, dshThinkingId } from '../dist/claude-dsh-models.js';
@@ -298,6 +298,55 @@ def connect(client_id, client_kind):
     { kind: 'credits', source: 'workbuddy', total: 90, used: 32, remaining: 58, resetsAt: reset, plan: null });
   assert.equal((await read({ limitNum: -1, credit: 3 }, true)).remaining, null);
   assert.equal(await read({ limitNum: 100, credit: 'bad' }, true), null);
+});
+
+test('WorkBuddy 优先用独立登录令牌直查积分，无需桌面端运行', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'wb-direct-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const dir = join(home, '.workbuddy-ai');
+  const authFile = join(dir, 'dsh-cli-home/Library/Application Support/CodeBuddyExtension/Data/Public/auth/workbuddy-desktop-ai.info');
+  await mkdir(dirname(authFile), { recursive: true });
+  const writeAuth = (account, auth) => writeFile(authFile, JSON.stringify({ account, auth }));
+  const reset = '2027-01-01T00:00:00.000Z';
+  const calls = [];
+  let fail = false;
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    calls.push({ url, init });
+    if (fail) throw new Error('offline');
+    const enterprise = init.headers.Authorization === 'Bearer cli-enterprise';
+    return new Response(JSON.stringify(enterprise
+      ? { code: 0, data: { data: { limitNum: 90, credit: 32, cycleResetTime: reset } } }
+      : { code: 0, data: { SubscriptionPackageName: 'Pro', Packages: [
+        { CycleTotalCapacity: '25', CycleRemainCapacity: '20.25', CycleUsedCapacity: '4.75' },
+        { CycleTotalCapacity: 5, CycleRemainCapacity: 2, CycleUsedCapacity: 3 },
+      ] } }), { status: 200, headers: { 'content-type': 'application/json' } });
+  });
+  const environment = { WORKBUDDY_CONFIG_DIR: dir, PATH: process.env.PATH };
+  const adapter = new AcpAdapter({ profile: profiles.workbuddyProfile(undefined, environment), environment });
+  t.after(() => adapter.close());
+  await writeAuth({ uid: 'user-1' }, { accessToken: 'cli-token', domain: 'www.workbuddy.ai', expiresAt: Date.now() + 3_600_000 });
+  assert.deepEqual(await adapter.inspectAccount(),
+    { kind: 'credits', source: 'workbuddy', remaining: 22.25, total: 30, used: 7.75, plan: 'Pro', resetsAt: null });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, 'https://www.workbuddy.ai/billing/meter/get-user-resource-summary');
+  assert.equal(calls[0].init.method, 'POST');
+  assert.equal(calls[0].init.body, '{}');
+  assert.equal(calls[0].init.headers.Authorization, 'Bearer cli-token');
+  assert.equal(calls[0].init.headers['X-User-Id'], 'user-1');
+  assert.equal(calls[0].init.headers['X-Domain'], 'www.workbuddy.ai');
+  await writeAuth({ uid: 'user-2', enterpriseId: 'org-1' }, { accessToken: 'cli-enterprise', domain: 'www.workbuddy.ai' });
+  assert.deepEqual(await adapter.inspectAccount(),
+    { kind: 'credits', source: 'workbuddy', remaining: 58, total: 90, used: 32, plan: null, resetsAt: reset });
+  assert.equal(calls[1].url, 'https://www.workbuddy.ai/v2/billing/meter/get-enterprise-user-usage');
+  assert.equal(calls[1].init.headers['X-Enterprise-Id'], 'org-1');
+  assert.equal(calls[1].init.headers['X-Tenant-Id'], 'org-1');
+  await writeAuth({ uid: 'user-1' }, { accessToken: 'expired', domain: 'www.workbuddy.ai', expiresAt: Date.now() - 1 });
+  assert.equal(await adapter.inspectAccount(), null);
+  assert.equal(calls.length, 2);
+  await writeAuth({ uid: 'user-1' }, { accessToken: 'cli-token', domain: 'www.workbuddy.ai' });
+  fail = true;
+  assert.equal(await adapter.inspectAccount(), null);
+  assert.equal(calls.length, 3);
 });
 
 test('WorkBuddy 独立授权须主动触发，合并重复请求并由新进程确认持久化', async t => {
