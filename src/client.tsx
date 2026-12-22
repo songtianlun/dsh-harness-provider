@@ -2093,8 +2093,8 @@ function CustomHarnessEditor({ catalog, value, available, disabled, t, onChange,
     };
     const lastShown = !entry.hidden && available.length === 1 && available[0] === id;
     return <div key={id} className="hp-set-builtin">
-      <span className="hp-set-builtin-id" title={id}><span className="hp-set-dot" style={{ background: logos[kind].color }} aria-hidden /><span className="hp-set-builtin-name">{name}</span>
-        <span className="hp-set-base">{t('customBase', { name: BUILTIN_HARNESS_META.find(item => item.kind === kind)?.label ?? kind })}</span></span>
+      <span className="hp-set-builtin-id" title={id}><span className="hp-set-dot" style={{ background: logos[kind].color }} aria-hidden /><span className="hp-set-builtin-text"><span className="hp-set-builtin-name">{name}</span>
+        <span className="hp-set-base">{t('customBase', { name: BUILTIN_HARNESS_META.find(item => item.kind === kind)?.label ?? kind })}</span></span></span>
       <span className="hp-set-builtin-edit">
         <DraftInput value={entry.label ?? ''} placeholder={name} label={t('builtinName', { name })} disabled={disabled} onCommit={draft => update({ label: draft.trim() })} />
         <HarnessConfigPick harness={id} value={configs} load={load} disabled={disabled} t={t} onChange={onConfigChange} />
@@ -2639,11 +2639,13 @@ ${nativeContextColors}
 .hp-set-builtin{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;padding:5px 10px 5px 12px}
 .hp-set-builtin+.hp-set-builtin{border-top:.5px solid var(--dsw-alias-border-l2)}
 .hp-set-builtin-id{display:flex;flex:0 1 140px;align-items:center;gap:10px;min-width:120px}
-.hp-set-builtin-id:has(.hp-set-base){flex:0 0 auto;max-width:100%}
+.hp-set-builtin-text{display:flex;flex-direction:column;min-width:0}
 .hp-set-builtin-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px;line-height:20px;font-weight:500}
 .hp-set-dot{flex:none;width:10px;height:10px;border-radius:50%}
-.hp-set-base{flex:none;padding:0 6px;border:.5px solid var(--dsw-alias-border-l4);border-radius:6px;color:var(--dsw-alias-label-tertiary);font-size:11px;line-height:18px;white-space:nowrap}
+.hp-set-base{overflow:hidden;text-overflow:ellipsis;color:var(--dsw-alias-label-tertiary);font-size:11px;line-height:16px;white-space:nowrap}
 .hp-set-builtin-edit{display:flex;flex:1 1 280px;align-items:center;gap:8px;min-width:0}
+/* The basis covers both fields' minimums and the switch, so a narrow card wraps before the switch leaves it; a wrapped name takes the whole line. */
+.hp-set-builtin-edit:has(input+.hp-anchor){flex:999 1 312px}.hp-set-builtin-id:has(+.hp-set-builtin-edit>input+.hp-anchor){flex-grow:1}
 .hp-set-control .hp-set-builtin input{flex:1 1 auto;width:auto;min-width:0;height:32px;padding:0 10px;border-radius:8px}
 .hp-set-builtin input:has(+.hp-anchor){flex:1 1 0;min-width:96px}
 .hp-set-builtin input+.hp-anchor{flex:2.2 1 0;min-width:160px}

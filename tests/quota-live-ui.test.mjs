@@ -88,3 +88,49 @@ test('Agy 间隔设置：默认值、保存、拒绝零值，宽窄屏与中英�
     }
   } finally { await browser.close(); }
 });
+
+test('自定义 Harness 各行布局一致：长短名称都对齐，开关不超出卡片，宽窄容器与手机均可用', async () => {
+  const script = await bundle(), browser = await chromium.launch({ headless: true });
+  try {
+    for (const [viewport, container, theme] of [[1000, 760, 'dark'], [1000, 522, 'dark'], [1000, 522, 'light'], [1000, 420, 'dark'], [390, 358, 'light']]) {
+      const page = await browser.newPage({ viewport: { width: viewport, height: 1200 }, deviceScaleFactor: 2, hasTouch: viewport === 390, isMobile: viewport === 390 });
+      await page.setContent(`<meta name="viewport" content="width=device-width"><style>${css}:root{--dsw-alias-border-l4:#555;--dsw-alias-border-l3:#555;--dsw-alias-bg-base:#151517;--dsw-alias-brand-primary:#4d6bfe;--dsw-alias-label-primary-foreground:#fff}${theme === 'light' ? ':root{--dsw-alias-label-primary:#222;--dsw-alias-label-secondary:#555;--dsw-alias-label-tertiary:#666;--dsw-alias-label-caption:#666;--dsw-alias-border-l2:#ccc;--dsw-alias-border-l3:#bbb;--dsw-alias-border-l4:#bbb;--dsw-alias-interactive-bg-hover:#eee;--dsw-alias-bg-layer-3:#fff;--dsw-alias-bg-base:#fff}body{background:#f8f8f8}' : ''}body{margin:16px}#root{width:${container}px}</style><div id="root"></div>`);
+      await page.addScriptTag({ content: script });
+      await page.evaluate(defaults => {
+        const { createRoot, createElement, HarnessSettingsSection, styles, zh } = HarnessProvider;
+        document.head.append(Object.assign(document.createElement('style'), { textContent: styles }));
+        const config = { model: 'opus', thinking: 'high', permission: 'bypassPermissions' };
+        const snapshot = { status: 'ready', user: {}, revision: 1, writable: true, value: { ...defaults, harnessConfigs: { reclaude: config, aione: config, long: config },
+          customHarnessOverrides: { reclaude: { hidden: true }, aione: { label: 'AgentOne' } } } };
+        const custom = (id, label) => ({ id, kind: 'claude-code', label, custom: { label } });
+        createRoot(document.getElementById('root')).render(createElement(HarnessSettingsSection, { form: { set: async () => true, unset: async () => true }, useHarnessSettings: pick => pick(snapshot),
+          loadHarnessCatalog: async () => [{ id: 'dsh', kind: 'dsh', label: 'DSH 原生' }, custom('reclaude', 'Reclaude'), custom('aione', 'AgentOne Claude'), custom('long', '名称特别长的自定义 Claude Harness 实例')],
+          loadAvailableHarnesses: async () => ['dsh', 'aione', 'long'],
+          t: (key, params = {}) => Object.entries(params).reduce((text, [name, value]) => text.replaceAll('{' + name + '}', value), zh[key] ?? key) }));
+      }, defaultSettings());
+      const card = page.locator('.hp-set-builtins').filter({ hasText: 'Reclaude' });
+      await expect(card.locator('.hp-set-base')).toHaveText(['Claude Code 底座', 'Claude Code 底座', 'Claude Code 底座']);
+      await mkdir('.cache', { recursive: true });
+      await card.locator('xpath=ancestor::div[contains(@class,"hp-set-row")][1]').screenshot({ path: `.cache/custom-harness-rows-${container}-${theme}.png` });
+      const rows = await page.locator('.hp-set-builtins').filter({ has: page.locator('input') }).evaluateAll(cards => cards.map(card => {
+        const edge = card.getBoundingClientRect();
+        return [...card.querySelectorAll('.hp-set-builtin')].map(row => {
+          const top = row.getBoundingClientRect().top;
+          return ['input', '.hp-chip', '[role=switch]'].map(selector => { const box = row.querySelector(selector).getBoundingClientRect();
+            return [box.left - edge.left, box.right - edge.left, box.top - top].map(Math.round).concat(box.right <= edge.right - 8); });
+        });
+      }));
+      assert.equal(rows.length, 2, '内置与自定义两张卡片');
+      for (const items of rows) for (const row of items) {
+        assert.ok(row.every(([, , , inside]) => inside), `${container}px 下控件不应超出卡片：${JSON.stringify(row)}`);
+        assert.deepEqual(row.map(([left, right]) => [left, right]), items[0].map(([left, right]) => [left, right]), `${container}px 下各行控件应左右对齐`);
+        // A row's divider shifts its content by a pixel fraction.
+        assert.ok(row.every(([, , top], index) => Math.abs(top - items[0][index][2]) <= 1), `${container}px 下各行折行方式应一致`);
+      }
+      const columns = items => items[0].map(([left, right]) => [left, right]);
+      assert.deepEqual(columns(rows[1]), columns(rows[0]), `${container}px 下自定义与内置 Harness 的列应对齐`);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${container}px 下不应出现横向滚动`);
+      await page.close();
+    }
+  } finally { await browser.close(); }
+});
