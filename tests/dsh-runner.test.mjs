@@ -7,7 +7,7 @@ import { Context } from '@deepseek-ai/cordis';
 import Agents from '@deepseek-ai/dsh-agent';
 import Loop from '@deepseek-ai/dsh-agent-loop';
 import Llm, { createUserMessage } from '@deepseek-ai/dsh-llm';
-import Sessions, { Session, SessionId } from '@deepseek-ai/dsh-session';
+import Sessions, { Session, SessionId } from './sessions.mjs';
 import Projections from '@deepseek-ai/dsh-session-projection';
 import Prompt from '@deepseek-ai/dsh-system-prompt';
 import Tools from './tools.mjs';
@@ -325,7 +325,7 @@ test('delegation instructions go to the adapter, not the user input, so a leadin
   for(const plugin of [Llm,Sessions,Projections,Prompt,Tools,Agents]) await ctx.plugin(plugin);
   await ctx.plugin(Persistence,{root:join(root,'sessions'),compression:'none'});
   const opened=[],adapter=fakeAdapter(opened,native);
-  const runner=new DshRunner(ctx,bindings,{codex:adapter},{environment:async()=>({DSH_DELEGATE_TOKEN:'fixture'})});
+  const runner=new DshRunner(ctx,bindings,{codex:adapter},{environment:async()=>({DSH_DELEGATE_TOKEN:'fixture'}),revoke:()=>{}});
   ctx.on('agent/pre-step',async payload=>{await runner.run(payload,await bindings.read(id));return {kind:'enter',messages:[]};});
   await ctx.plugin(Loop,{agents:[]});
   await bindings.write({version:1,sessionId:id,harness:'codex',cwd:root,locked:true});
@@ -743,9 +743,6 @@ test('原生轮次已结束而拒绝插入时，消息改在下一轮发送，�
  const bindings=new Bindings(join(root,'bindings')),id=SessionId('steer-refused');
  try{
   for(const plugin of [Llm,Sessions,Projections,Prompt,Tools]) await ctx.plugin(plugin);
-  // Newer hosts pick their tool registry in the composition; older ones have none to pick.
-  const registry=await import('@deepseek-ai/dsh-tool-registry-native').catch(()=>undefined);
-  if(registry) await ctx.plugin(registry.default??{name:registry.name,apply:registry.apply,inject:registry.inject,Config:registry.Config});
   await ctx.plugin(Agents);
   await ctx.plugin(Persistence,{root:join(root,'sessions'),compression:'none'});
   const commands=[];let finish;
@@ -790,8 +787,6 @@ test('Adapter 返回 unsupported 拒绝插入时，消息延后到下一轮发�
  const bindings=new Bindings(join(root,'bindings')),id=SessionId('steer-unsupported');
  try{
   for(const plugin of [Llm,Sessions,Projections,Prompt,Tools]) await ctx.plugin(plugin);
-  const registry=await import('@deepseek-ai/dsh-tool-registry-native').catch(()=>undefined);
-  if(registry) await ctx.plugin(registry.default??{name:registry.name,apply:registry.apply,inject:registry.inject,Config:registry.Config});
   await ctx.plugin(Agents);
   await ctx.plugin(Persistence,{root:join(root,'sessions'),compression:'none'});
   const commands=[];let finish;

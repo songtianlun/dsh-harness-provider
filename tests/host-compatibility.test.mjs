@@ -31,8 +31,7 @@ test('native quota uses the registered provider configuration path and live valu
     credentials: { resolve: async key => key === 'TEST_QUOTA_KEY' ? { value: 'test-key' } : undefined },
   };
   const ctx = { get: name => services[name] };
-  const agent = { session: { requestHeader: () => ({ config: { provider: 'custom' } }) } };
-  const route = () => HarnessService.prototype.nativeRoute.call({ ctx }, agent);
+  const route = () => HarnessService.prototype.nativeRoute.call({ ctx }, 'custom');
   assert.deepEqual(await route(), { provider: 'custom', baseURL, apiKey: 'test-key', source: 'custom' });
   baseURL = 'https://other.example/v1';
   assert.equal((await route()).baseURL, baseURL);
@@ -55,4 +54,38 @@ test('parallel tool completions retain start order and cancellation never repeat
     assert.equal(results[1].data.message.isError, false);
     assert.equal(results[1].data.message.content[0].text, 'second result');
   }
+});
+
+test('spawnTeammate 兼容 DSH 0.3.0 的 continuable 标记与旧版 prepareContinuable 接口', async () => {
+  const parent = { id: 'lead', ctx: { get: name => name === 'agentTeams' ? { isEnabled: () => true } : undefined } };
+  const callWith = provider => HarnessService.prototype.spawnTeammate.call({
+    ctx: { get: name => name === 'subagents' ? { getProvider: () => provider } : undefined },
+    bindings: { readDelegated: async () => ({ delegation: { discussion: true } }) },
+  }, parent, { harness: 'codex', task: 'check' }, new AbortController().signal);
+  await assert.rejects(callWith({ continuable: true }), /只读会话不能参与智能体团队/);
+  await assert.rejects(callWith({ prepareContinuable() {} }), /只读会话不能参与智能体团队/);
+  await assert.rejects(callWith({}), /DSH 子智能体服务不可用/);
+});
+
+test('edit 追加图片按 DSH 0.3.0 协议传递 mediaType 与 data 字段给 admitPromptContent', async () => {
+  const admitted = [];
+  const sentinel = new Error('stop-after-admit');
+  const events = [
+    { type: 'turn/start', seq: 0, data: { turn: 1 } },
+    { type: 'step/start', seq: 1, data: { turn: 1, step: 1 } },
+    { type: 'user/message', seq: 2, data: { source: { kind: 'user' }, content: [{ type: 'text', text: 'old' }] } },
+  ];
+  const service = {
+    ctx: { attachments: { admitPromptContent: async items => { admitted.push(...items); throw sentinel; } } },
+    bindings: {
+      serial: (_id, fn) => fn(),
+      read: async () => ({ sessionId: 's', harness: 'codex', cwd: '/tmp', turns: [{ turn: 1 }] }),
+    },
+    agent: async () => ({ id: 's', session: { snapshotEvents: () => events } }),
+  };
+  await assert.rejects(HarnessService.prototype.edit.call(service, {
+    sessionId: 's', seq: 2, text: 'new', requestId: 'req-1',
+    images: [{ mimeType: 'image/png', base64Data: 'QUJD' }],
+  }), error => error === sentinel);
+  assert.deepEqual(admitted, [{ type: 'image', mediaType: 'image/png', data: 'QUJD' }]);
 });

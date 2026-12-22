@@ -8,7 +8,7 @@ import Typert from '@deepseek-ai/dsh-typert-registry';
 import { RemoteError } from '@deepseek-ai/dsh-typert-protocol';
 import Agents from '@deepseek-ai/dsh-agent';
 import Llm, { LlmAdapter, createUserMessage } from '@deepseek-ai/dsh-llm';
-import Sessions from '@deepseek-ai/dsh-session';
+import Sessions from './sessions.mjs';
 import Projections from '@deepseek-ai/dsh-session-projection';
 import Prompt from '@deepseek-ai/dsh-system-prompt';
 import Loop from '@deepseek-ai/dsh-agent-loop';
@@ -17,7 +17,6 @@ import * as SubagentService from '@deepseek-ai/dsh-subagent';
 import * as SubagentSpawn from '@deepseek-ai/dsh-subagent-spawn-in-process';
 import * as TeamService from '@deepseek-ai/dsh-agent-team';
 import LocalAttachments from '@deepseek-ai/dsh-attachment-local';
-import * as NativeTools from '@deepseek-ai/dsh-tool-registry-native';
 import Tools from './tools.mjs';
 import Persistence from './session-persistence.mjs';
 import { HarnessOutputChannel } from '../dist/contracts.js';
@@ -101,7 +100,6 @@ test('an idle teammate the host unloaded still switches model, thinking and conf
       async resolveModel(provider, model) { return { provider, id: model, name: model }; }
       async *stream() {}
     })());
-    await ctx.plugin(plugin(NativeTools));
     await ctx.plugin(Agents);
     await ctx.plugin(WorkingDirectory);
     await ctx.plugin(LocalAttachments, { dshHome: root });

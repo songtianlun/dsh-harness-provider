@@ -8,7 +8,7 @@ import Typert from '@deepseek-ai/dsh-typert-registry';
 import Agents from '@deepseek-ai/dsh-agent';
 import Loop from '@deepseek-ai/dsh-agent-loop';
 import Llm, { createUserMessage } from '@deepseek-ai/dsh-llm';
-import Sessions, { SessionId } from '@deepseek-ai/dsh-session';
+import Sessions, { SessionId } from './sessions.mjs';
 import Projections from '@deepseek-ai/dsh-session-projection';
 import Prompt from '@deepseek-ai/dsh-system-prompt';
 import Tools from './tools.mjs';

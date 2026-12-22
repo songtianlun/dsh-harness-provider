@@ -328,7 +328,7 @@ test('真实宿主全栈（SQLite 持久化 + WorkspaceRegistry + AgentLoop + �
     import('@deepseek-ai/dsh-storage'),
     import('@deepseek-ai/dsh-storage-json'),
     import('@deepseek-ai/dsh-storage-domain'),
-    import('@deepseek-ai/dsh-session'),
+    import('./sessions.mjs'),
     import('@deepseek-ai/dsh-llm'),
     import('@deepseek-ai/dsh-session-projection'),
     import('@deepseek-ai/dsh-session-persistence-sqlite'),

@@ -15,6 +15,7 @@ import { DshRunner } from '../dist/dsh-runner.js';
 import { dshModelId } from '../dist/claude-dsh-models.js';
 import { claudeRateLimitSnapshot, codexAccountSnapshot, antigravityAccountSnapshot } from '../dist/acp-profiles.js';
 import { parseOneApiModelMultipliers, parseOneApiQuota } from '../dist/oneapi-quota.js';
+import { stubPrimitives } from './primitives.mjs';
 
 const encodeB64Ref = name => `b64.${Buffer.from(name, 'utf8').toString('base64url')}`;
 
@@ -414,7 +415,7 @@ test('维度2：Codex / Claude Code / Antigravity / 自定义 ducc&ducx 跨 Prov
     antigravity: {
       isInstalled: () => true,
       inspect: async () => makeCatalog('antigravity', [{ ref: { id: 'gemini-4' }, label: 'Gemini 4' }]),
-      inspectAccount: async () => antigravityAccountSnapshot('Gemini Models\tFive Hour Remaining\t80%\t2026-12-04T06:00:00Z\nClaude Models\tWeekly Remaining\t45%\t2026-12-10T00:00:00Z'),
+      inspectAccount: async () => antigravityAccountSnapshot(`Gemini Models\tFive Hour Remaining\t80%\t${new Date(Date.now() + 3600_000).toISOString()}\nClaude Models\tWeekly Remaining\t45%\t${new Date(Date.now() + 86400_000).toISOString()}`),
       async open() { return { ok: true, value: makeLiveSession('antigravity') }; },
       async close() {},
     },
@@ -691,7 +692,7 @@ test('维度4：前端 Playwright 多维度联动矩阵（切 Harness + 切多 P
       loader: 'tsx',
     },
     bundle: true, write: false, platform: 'browser', format: 'iife', globalName: 'HP', jsx: 'automatic', nodePaths, logLevel: 'warning',
-    external: ['@deepseek-ai/dsh-client-ui-primitives'],
+    plugins: [stubPrimitives],
   });
 
   const browser = await chromium.launch({ headless: true });

@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { build } from 'esbuild';
 import { chromium, expect } from '@playwright/test';
+import { stubPrimitives } from './primitives.mjs';
 
 test('编辑后只展示修改后的消息及附件，隐藏旧消息和停止状态', async () => {
   const require = createRequire(resolve('node_modules/@deepseek-ai/dsh-client-ui-skill/package.json'));
@@ -40,7 +41,7 @@ window.ready = apply(ctx).then(async () => {
  render(); await edits().read(current);
 });
 `, resolveDir: resolve('src'), loader: 'tsx' }, bundle: true, write: false, platform: 'browser', format: 'iife', jsx: 'automatic',
-    external: ['@deepseek-ai/dsh-client-ui-primitives'], alias: { react: require.resolve('react'), 'react/jsx-runtime': require.resolve('react/jsx-runtime'), 'react-dom': require.resolve('react-dom') } });
+    plugins: [stubPrimitives], alias: { react: require.resolve('react'), 'react/jsx-runtime': require.resolve('react/jsx-runtime'), 'react-dom': require.resolve('react-dom') } });
   const browser = await chromium.launch({ headless: true });
   try {
     const page = await browser.newPage({ viewport: { width: 1000, height: 500 } });

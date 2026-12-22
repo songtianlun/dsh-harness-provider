@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { stubPrimitives } from './primitives.mjs';
 import { ClaudeDshModels, dshModelId } from '../dist/claude-dsh-models.js';
 import { claudeProfile } from '../dist/acp-profiles.js';
 import { catalogsOf } from '../dist/acp-adapter.js';
@@ -298,7 +299,7 @@ createRoot(document.querySelector('#root')).render(<HarnessModel sessionId="sour
   subscribe={subscribe} t={key => zh[key] ?? key} />);
 `, resolveDir: resolve('src'), loader: 'tsx' }, bundle: true, write: false, platform: 'browser', format: 'iife', jsx: 'automatic',
     alias: { react: require.resolve('react'), 'react/jsx-runtime': require.resolve('react/jsx-runtime'), 'react-dom': require.resolve('react-dom'), 'react-dom/client': require.resolve('react-dom/client') },
-    external: ['@deepseek-ai/dsh-client-ui-primitives'] });
+    plugins: [stubPrimitives] });
   const browser = await chromium.launch({ headless: true });
   try {
     const page = await browser.newPage();

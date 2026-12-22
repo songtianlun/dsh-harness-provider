@@ -30,7 +30,7 @@ interface SummaryFacts {
   blank: boolean
   updatedAt: number
   projectionValues?: { harnessTaskCompletedAt?: number | null }
-  origin?: 'subagent' | undefined
+  origin?: string | undefined
 }
 
 /** The Session status facts the board reads (a structural subset of the host's status). */

@@ -6,8 +6,9 @@ import { dirname, join, resolve } from 'node:path';
 import { createRequire } from 'node:module';
 import { test } from 'node:test';
 import { build } from 'esbuild';
+import { stubPrimitives } from './primitives.mjs';
 import { chromium, expect } from '@playwright/test';
-import { Session } from '@deepseek-ai/dsh-session';
+import { Session } from './sessions.mjs';
 import { createSystemMessage, createUserMessage } from '@deepseek-ai/dsh-llm';
 import { Context, Service } from '@deepseek-ai/cordis';
 import Typert from '@deepseek-ai/dsh-typert-registry';
@@ -628,7 +629,7 @@ window.__HarnessTest = { React, useCallback, useEffect, useState, useSyncExterna
     jsx: 'automatic',
     nodePaths,
     logLevel: 'warning',
-    external: ['@deepseek-ai/dsh-client-ui-primitives'],
+    plugins: [stubPrimitives],
   });
 
   const browser = await chromium.launch({ headless: true });
@@ -724,13 +725,12 @@ window.__HarnessTest = { React, useCallback, useEffect, useState, useSyncExterna
       createRoot(document.getElementById('root')).render(React.createElement(App));
     });
 
-    // 初始状态：Codex、GPT-5、可编辑和可回滚按钮均显示
+    // 初始状态：Codex、GPT-5、编辑入口显示
     await expect(page.locator('#normal-bar button[aria-label="选择 Harness"]')).toHaveText('Codex');
     await expect(page.locator('#normal-bar button[aria-label="选择 Harness 模型"]')).toHaveText('GPT-5');
     await expect(page.locator('#normal-msg button[aria-label="编辑"]')).toBeVisible();
-    await expect(page.locator('#normal-msg button[aria-label="恢复文件与对话"]')).toBeVisible();
 
-    // 点击切换到 Claude Code：按钮立刻变化，加载期间不残留旧模型 GPT-5，且编辑/回滚按钮立即消失
+    // 点击切换到 Claude Code：按钮立刻变化，加载期间不残留旧模型 GPT-5，且编辑按钮立即消失
     await page.locator('#normal-bar button[aria-label="选择 Harness"]').click();
     await mkdir('.cache', { recursive: true });
     await page.locator('#root').screenshot({ path: resolve('.cache/harness-switch-ui.png') });
@@ -739,13 +739,11 @@ window.__HarnessTest = { React, useCallback, useEffect, useState, useSyncExterna
     await expect(page.locator('#normal-bar button[aria-label="选择 Harness 模型"]')).not.toHaveText('GPT-5');
     await expect(page.locator('#normal-bar button[aria-label="选择 Harness 模型"]')).toHaveText('Sonnet 4.6');
     await expect(page.locator('#normal-msg button[aria-label="编辑"]')).toHaveCount(0);
-    await expect(page.locator('#normal-msg button[aria-label="恢复文件与对话"]')).toHaveCount(0);
 
-    // 误切回 Codex：编辑/回滚按钮立即恢复
+    // 误切回 Codex：编辑入口立即恢复
     await page.locator('#normal-bar button[aria-label="选择 Harness"]').click();
     await page.locator('#normal-bar [role="menuitemradio"]', { hasText: 'Codex' }).click();
     await expect(page.locator('#normal-msg button[aria-label="编辑"]')).toBeVisible();
-    await expect(page.locator('#normal-msg button[aria-label="恢复文件与对话"]')).toBeVisible();
 
     // 锁定与待确认状态均禁用选择器并展示区分提示
     const lockedBtn = page.locator('#locked-bar button[aria-label="选择 Harness"]');

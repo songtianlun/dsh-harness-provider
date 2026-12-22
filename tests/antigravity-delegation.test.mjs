@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { build } from 'esbuild';
+import { stubPrimitives } from './primitives.mjs';
 import { chromium, expect } from '@playwright/test';
 import { AcpAdapter, modelRef } from '../dist/acp-adapter.js';
 import { defaultSettings } from '../dist/settings.js';
@@ -196,7 +197,7 @@ createRoot(document.querySelector('#root')).render(<App />);`,
       resolveDir: resolve('src'), loader: 'tsx',
     },
     bundle: true, write: false, platform: 'browser', format: 'iife', jsx: 'automatic', nodePaths, logLevel: 'warning',
-    external: ['@deepseek-ai/dsh-client-ui-primitives'],
+    plugins: [stubPrimitives],
   });
   const browser = await chromium.launch({ headless: true });
   try {
@@ -255,7 +256,7 @@ createRoot(document.querySelector('#root')).render(<QuotaChip quota={${JSON.stri
       resolveDir: resolve('src'), loader: 'tsx',
     },
     bundle: true, write: false, platform: 'browser', format: 'iife', jsx: 'automatic', nodePaths, logLevel: 'warning',
-    external: ['@deepseek-ai/dsh-client-ui-primitives'],
+    plugins: [stubPrimitives],
   });
   const browser = await chromium.launch({ headless: true });
   try {
@@ -598,7 +599,7 @@ window.__AgyPermTest = { React, useState, createRoot, HarnessPermission, zh, en,
       resolveDir: resolve('src'), loader: 'tsx',
     },
     bundle: true, write: false, platform: 'browser', format: 'iife', jsx: 'automatic', nodePaths, logLevel: 'warning',
-    external: ['@deepseek-ai/dsh-client-ui-primitives'],
+    plugins: [stubPrimitives],
   });
   const browser = await chromium.launch({ headless: true });
   try {

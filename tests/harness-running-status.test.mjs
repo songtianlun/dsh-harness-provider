@@ -4,6 +4,7 @@ import { mkdir, readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { build } from 'esbuild';
+import { stubPrimitives } from './primitives.mjs';
 import { chromium, expect } from '@playwright/test';
 
 test('未确认请求仅在停止后显示处理入口，重新执行时关闭面板', async () => {
@@ -27,7 +28,7 @@ function App() {
     recover={recover} t={key => zh[key] ?? key} /></>;
 }
 createRoot(document.querySelector('#root')).render(<App />);`, resolveDir: resolve('src'), loader: 'tsx' }, bundle: true, write: false,
-    platform: 'browser', format: 'iife', jsx: 'automatic', external: ['@deepseek-ai/dsh-client-ui-primitives'],
+    platform: 'browser', format: 'iife', jsx: 'automatic', plugins: [stubPrimitives],
     alias: { react: require.resolve('react'), 'react/jsx-runtime': require.resolve('react/jsx-runtime'), 'react-dom': require.resolve('react-dom'), 'react-dom/client': require.resolve('react-dom/client') } });
   const browser = await chromium.launch({ headless: true });
   try {
@@ -87,7 +88,7 @@ function App() {
     recover={read} t={key => ({ harness: '选择 Harness' }[key] ?? key)} />;
 }
 root.render(<App />);`, resolveDir: resolve('src'), loader: 'tsx' }, bundle: true, write: false,
-    platform: 'browser', format: 'iife', jsx: 'automatic', external: ['@deepseek-ai/dsh-client-ui-primitives'],
+    platform: 'browser', format: 'iife', jsx: 'automatic', plugins: [stubPrimitives],
     alias: { react: require.resolve('react'), 'react/jsx-runtime': require.resolve('react/jsx-runtime'), 'react-dom': require.resolve('react-dom'), 'react-dom/client': require.resolve('react-dom/client') } });
   const browser = await chromium.launch({ headless: true });
   try {
@@ -128,7 +129,7 @@ function Row({ id }) {
     recover={read} t={key => ({ harness: '选择 Harness' }[key] ?? key)} /></div>;
 }
 createRoot(document.querySelector('#root')).render(<><Row id="plan" /><Row id="none" /><Row id="key" /></>);`, resolveDir: resolve('src'), loader: 'tsx' }, bundle: true, write: false,
-    platform: 'browser', format: 'iife', jsx: 'automatic', external: ['@deepseek-ai/dsh-client-ui-primitives'],
+    platform: 'browser', format: 'iife', jsx: 'automatic', plugins: [stubPrimitives],
     alias: { react: require.resolve('react'), 'react/jsx-runtime': require.resolve('react/jsx-runtime'), 'react-dom': require.resolve('react-dom'), 'react-dom/client': require.resolve('react-dom/client') } });
   const browser = await chromium.launch({ headless: true });
   try {

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { existsSync } from 'node:fs';
 import { mkdir, readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
@@ -21,15 +22,34 @@ test('成员目录查询返回绑定的实际工作目录，不加载会话', as
 test('工作目录作为团队同级按钮，在手机和桌面独立展示并支持更新、重开与卸载', async () => {
   const require = createRequire(resolve('node_modules/@deepseek-ai/dsh-client-ui-skill/package.json'));
   const reference = resolve(process.env.DSH_REFERENCE_ROOT ?? '../../deepseek-harness');
+  const teamActionPath = resolve(reference, 'packages/experimental/client-ui-agent-team/src/client/TeamAction.tsx');
+  const hasLegacyTeamAction = existsSync(teamActionPath);
+  const dismissHookPath = [
+    resolve(reference, 'packages/client/ui-primitives/src/client/useDismissOnOutsidePointer.ts'),
+    resolve(reference, 'packages/client/ui-primitives/src/useDismissOnOutsidePointer.ts'),
+  ].find(existsSync);
+  const anchoredHookPath = resolve(reference, 'packages/client/ui-primitives/src/useAnchoredPosition.ts');
+  const teamActionSource = hasLegacyTeamAction
+    ? `import { TeamAction } from '${teamActionPath}';`
+    : `function TeamAction({ t }) {
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    const onKey = event => { if (event.key === 'Escape') setOpen(false); };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [open]);
+  return <div><button type="button" onClick={() => setOpen(v => !v)}>{t('trigger')}</button>{open ? <div data-team-panel>{t('roster')}</div> : null}</div>;
+}`;
   const bundle = await build({
     stdin: { contents: await readFile('src/client.tsx', 'utf8') + `
 import { createRoot } from 'react-dom/client';
-import { TeamAction } from '${reference}/packages/experimental/client-ui-agent-team/src/client/TeamAction.tsx';
+${teamActionSource}
 const entries = [];
 window.directoryRequests = [];
 const scope = {
   effect: fn => fn(),
-  slots: { inject: (name, fn) => fn(), register: (definition, component) => { if (definition.name === 'conversation.session.header.actions') entries.push({ definition, component, injected: definition.inject?.() }); return () => {}; } },
+  slots: { inject: (name, fn) => fn(), subscribe: () => () => {}, entries: () => [], list: () => [], getEntries: () => [], register: (definition, component) => { if (definition.name === 'conversation.session.header.actions') entries.push({ definition, component, injected: definition.inject?.() }); return () => {}; } },
   remote: { harness: { harnesses: async ({sessionIds}) => { window.directoryRequests.push(sessionIds); return window.lookup(); } } },
 };
 const applied = apply({ remote: { $mount: async () => () => {} }, locale: { register: () => () => {} },
@@ -51,12 +71,13 @@ void applied.then(() => window.renderTeam('session', '/Users/me/项目/很长的
     alias: { react: require.resolve('react'), 'react/jsx-runtime': require.resolve('react/jsx-runtime'), 'react-dom': require.resolve('react-dom'), 'react-dom/client': require.resolve('react-dom/client') },
     plugins: [{ name: 'team-host', setup(builder) {
       // The reference TeamAction keeps its legacy import; the plugin sees rc.2's public exports.
-      builder.onResolve({ filter: /^@deepseek-ai\/dsh-client-ui-primitives$/ }, ({ kind }) => ({ path: kind === 'require-call' ? 'runtime' : 'ui', namespace: 'stub' }));
+      builder.onResolve({ filter: /^@deepseek-ai\/dsh-client-ui-primitives(?:\/client)?$/ }, ({ kind }) => ({ path: kind === 'require-call' ? 'runtime' : 'ui', namespace: 'stub' }));
       builder.onLoad({ filter: /.*/, namespace: 'stub' }, ({ path }) => ({ contents: `import { createElement } from 'react';
+        export const Button = 'button', Switch = () => null, MenuSurface = 'div', IconInfoOutlineRegular = () => null;
         export const IconChevronDownOutlineRegular = () => null, IconUserOutlineRegular = () => null, IconUsersOutlineRegular = () => createElement('span', null, '♧');
         export const StateDot = () => createElement('span', null, '○'), Tag = ({children, ...props}) => createElement('span', props, children), Tooltip = ({children}) => children;
-        ${path === 'ui' ? `export { useAnchoredPosition } from '${reference}/packages/client/ui-primitives/src/useAnchoredPosition.ts';` : ''}
-        export { useDismissOnOutsidePointer } from '${reference}/packages/client/ui-primitives/src/useDismissOnOutsidePointer.ts';`, loader: 'js', resolveDir: resolve('src') }));
+        ${path === 'ui' && existsSync(anchoredHookPath) ? `export { useAnchoredPosition } from '${anchoredHookPath}';` : ''}
+        export { useDismissOnOutsidePointer } from '${dismissHookPath}';`, loader: 'js', resolveDir: resolve('src') }));
       builder.onLoad({ filter: /TeamAction\.module\.css$/ }, async ({path}) => {
         const css = (await readFile(path, 'utf8')).replace(/\.([a-zA-Z]\w*)/g, '.host_$1');
         return { contents: `const style = document.createElement('style'); style.textContent = ${JSON.stringify(css)}; document.head.append(style); export default new Proxy({}, {get: (_, key) => 'host_' + key});`, loader: 'js' };

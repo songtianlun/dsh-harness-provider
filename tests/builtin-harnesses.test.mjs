@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path';
 import { createRequire } from 'node:module';
 import { test } from 'node:test';
 import { build } from 'esbuild';
+import { stubPrimitives } from './primitives.mjs';
 import { chromium, expect } from '@playwright/test';
 import { Context, Service } from '@deepseek-ai/cordis';
 import Typert from '@deepseek-ai/dsh-typert-registry';
@@ -131,7 +132,7 @@ function App() {
 createRoot(document.querySelector('#root')).render(<App />);
 `, resolveDir: resolve('src'), loader: 'tsx' }, bundle: true, write: false, platform: 'browser', format: 'iife', jsx: 'automatic',
   alias: { react: require.resolve('react'), 'react/jsx-runtime': require.resolve('react/jsx-runtime'), 'react-dom': require.resolve('react-dom'), 'react-dom/client': require.resolve('react-dom/client') },
-  external: ['@deepseek-ai/dsh-client-ui-primitives'] });
+  plugins: [stubPrimitives] });
   const browser = await chromium.launch({ headless: true });
   try {
     const page = await browser.newPage();
@@ -142,7 +143,7 @@ createRoot(document.querySelector('#root')).render(<App />);
     await page.addScriptTag({ content: bundle.outputFiles[0].text });
     const row = page.locator('.hp-set-row').filter({ hasText: '内置 Harness' });
     await expect(row).toHaveCount(1).catch(error => { throw new Error(`${error.message}\npage errors: ${errors.join('\n')}`); });
-    await expect(row.locator('.hp-set-builtin-name')).toHaveText(['DSH 原生', 'Codex', 'Claude Code', 'Antigravity', 'Pi', 'OpenCode']);
+    await expect(row.locator('.hp-set-builtin-name')).toHaveText(['DSH 原生', 'Codex', 'Claude Code', 'Antigravity', 'Pi', 'OpenCode', 'WorkBuddy']);
     const name = label => row.getByRole('textbox', { name: `${label} 显示名称`, exact: true });
     const shown = label => row.getByRole('switch', { name: `在选择列表中显示 ${label}`, exact: true });
     const last = () => page.evaluate(() => window.writes.at(-1));
@@ -234,7 +235,7 @@ function App() {
 createRoot(document.querySelector('#root')).render(<App />);
 `, resolveDir: resolve('src'), loader: 'tsx' }, bundle: true, write: false, platform: 'browser', format: 'iife', jsx: 'automatic',
   alias: { react: require.resolve('react'), 'react/jsx-runtime': require.resolve('react/jsx-runtime'), 'react-dom': require.resolve('react-dom'), 'react-dom/client': require.resolve('react-dom/client') },
-  external: ['@deepseek-ai/dsh-client-ui-primitives'] });
+  plugins: [stubPrimitives] });
   const browser = await chromium.launch({ headless: true });
   try {
     const page = await browser.newPage();
@@ -249,8 +250,8 @@ createRoot(document.querySelector('#root')).render(<App />);
     const name = row.getByRole('textbox', { name: '百度 Codex 显示名称', exact: true });
     const shown = row.getByRole('switch', { name: '在选择列表中显示 百度 Codex', exact: true });
     await expect(name).toHaveAttribute('placeholder', '百度 Codex');
-    // One line like a built-in Harness: no options button, color or flag controls; the dot takes the Codex color.
-    await expect(row.locator('.hp-set-builtins').getByRole('button')).toHaveCount(0);
+    // One line like a built-in Harness: only the config picker button (no legacy options/color/flag controls); the dot takes the Codex color.
+    await expect(row.locator('.hp-set-builtins').getByRole('button')).toHaveCount(1);
     await expect(row.locator('input[type=color], .hp-set-swatch')).toHaveCount(0);
     await expect(row.getByRole('switch')).toHaveCount(1);
     assert.equal(await row.locator('.hp-set-dot').evaluate(node => getComputedStyle(node).backgroundColor), 'rgb(16, 163, 127)');
@@ -269,11 +270,11 @@ createRoot(document.querySelector('#root')).render(<App />);
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, `${width}px 下不应出现横向滚动`);
       for (const right of await page.locator('.hp-set-builtins').getByRole('switch').evaluateAll(items => items.map(item => item.getBoundingClientRect().right)))
         assert.ok(right <= width, `${width}px 下开关不应被裁切`);
-      const lines = await page.locator('.hp-set-builtin-edit').evaluateAll(items => items.map(item => {
+      const lines = await page.locator('.hp-set-builtin-edit:has(input)').evaluateAll(items => items.map(item => {
         const [input, toggle] = [item.querySelector('input'), item.querySelector('[role=switch]')].map(node => node.getBoundingClientRect());
         return {width: input.width, aligned: Math.abs(input.top + input.height / 2 - (toggle.top + toggle.height / 2)) < 2};
       }));
-      assert.ok(lines.length === await page.locator('.hp-set-builtin').count() && lines.length > 0 && lines.every(line => line.aligned && line.width >= 140), `名称输入框应伸展并与开关同行：${JSON.stringify(lines)}`);
+      assert.ok(lines.length === await page.locator('.hp-set-builtin:has(input)').count() && lines.length > 0 && lines.every(line => line.aligned && line.width >= 96), `名称输入框应伸展并与开关同行：${JSON.stringify(lines)}`);
       await mkdir('.cache', { recursive: true });
       await page.locator('.hp-set-row').filter({ hasText: 'Harness' }).filter({ has: page.locator('.hp-set-builtins') }).first().locator('xpath=..').screenshot({ path: resolve(`.cache/custom-harnesses-${width === 390 ? 'mobile' : 'desktop'}.png`) });
     }

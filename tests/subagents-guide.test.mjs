@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { existsSync } from 'node:fs';
 import { mkdir, readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
@@ -9,12 +10,16 @@ import { chromium, expect } from '@playwright/test';
 test('子代理入口由原生开始页渲染，大小、图标、说明和打开行为一致', async () => {
   const require = createRequire(resolve('node_modules/@deepseek-ai/dsh-client-ui-skill/package.json'));
   const reference = resolve(process.env.DSH_REFERENCE_ROOT ?? '../../deepseek-harness', 'packages/client');
+  const icons = [
+    resolve(reference, 'ui-primitives/src/client/icons/index.tsx'),
+    resolve(reference, 'ui-primitives/src/icons/index.tsx'),
+  ].find(existsSync);
   const bundle = await build({
     stdin: { contents: await readFile('src/client.tsx', 'utf8') + `
 import { createRoot } from 'react-dom/client';
 import { createElement } from 'react';
 import { GuideBody } from '${reference}/ui-sidebar-right/src/client/tabs/guide/GuideBody.tsx';
-import { IconFolderOpenRegular, IconGlobeOutlineRegular, IconBranchOutlineRegular } from '${reference}/ui-primitives/src/icons/index.tsx';
+import { IconFolderOpenRegular, IconGlobeOutlineRegular, IconBranchOutlineRegular } from '${icons}';
 const types = [], overrides = [];
 const scope = { effect: fn => fn(), remote: {harness: {}},
   sidebarRightTabs: {register: definition => { types.push(definition); return () => {}; }},
@@ -48,8 +53,8 @@ void applied.then(() => window.renderGuide(true));
     bundle: true, write: false, platform: 'browser', format: 'iife', jsx: 'automatic',
     alias: { react: require.resolve('react'), 'react/jsx-runtime': require.resolve('react/jsx-runtime'), 'react-dom': require.resolve('react-dom'), 'react-dom/client': require.resolve('react-dom/client') },
     plugins: [{ name: 'guide-host', setup(builder) {
-      builder.onResolve({ filter: /^@deepseek-ai\/dsh-client-ui-primitives$/ }, () => ({ path: 'ui', namespace: 'stub' }));
-      builder.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({ contents: 'export const Menu = () => null; export const ShortcutKeys = () => null;', loader: 'js' }));
+      builder.onResolve({ filter: /^@deepseek-ai\/dsh-client-ui-primitives(?:\/client)?$/ }, () => ({ path: 'ui', namespace: 'stub' }));
+      builder.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({ contents: 'export const Button="button",Switch=()=>null,Tag="span",Tooltip=({children})=>children,IconInfoOutlineRegular=()=>null,MenuSurface="div",useDismissOnOutsidePointer=()=>{},Menu=()=>null,ShortcutKeys=()=>null;', loader: 'js' }));
       builder.onLoad({ filter: /GuideBody\.module\.css$/ }, async ({path}) => ({ contents:
         `const style = document.createElement('style'); style.textContent = ${JSON.stringify((await readFile(path, 'utf8')).replace(/:global\(([^)]+)\)/g, '$1').replace(/\.([a-zA-Z][\w-]*)/g, '.native_$1'))}; document.head.append(style); export default new Proxy({}, {get: (_, key) => 'native_' + key});`, loader: 'js' }));
     } }],

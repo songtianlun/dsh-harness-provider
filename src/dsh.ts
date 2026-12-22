@@ -23,7 +23,7 @@ import hostPackage from '@deepseek-ai/dsh-agent/package.json' with { type: 'json
 import type {} from '@deepseek-ai/dsh-permission-presets';
 import type {} from '@deepseek-ai/dsh-shell';
 import type {} from '@deepseek-ai/dsh-workspace';
-import type {} from '@deepseek-ai/dsh-attachment';
+import type { ImageMediaType } from '@deepseek-ai/dsh-attachment';
 import type {} from '@deepseek-ai/dsh-client-file-upload';
 import type {} from '@deepseek-ai/dsh-session-title';
 import type {} from '@deepseek-ai/dsh-agent-preset-registry/types';
@@ -842,7 +842,7 @@ export class HarnessService extends TypertRemoteService {
         ? keepAttachmentIndices.filter(i => i >= 0 && i < existingAttachments.length).map(i => existingAttachments[i]!)
         : existingAttachments;
       const addedImages = images?.length
-        ? await this.ctx.attachments.admitPromptContent(images.map(img => ({ type: 'image' as const, mimeType: img.mimeType, base64Data: img.base64Data })))
+        ? await this.ctx.attachments.admitPromptContent(images.map(img => ({ type: 'image' as const, mediaType: img.mimeType as ImageMediaType, data: img.base64Data })))
         : [];
       const content = [...(text.trim() ? [{ type: 'text' as const, text }] : []), ...keptAttachments, ...addedImages];
       if (!content.length) throw new RemoteError('gateway/bad-request', '请输入文字或保留附件', {});
@@ -1114,7 +1114,9 @@ export class HarnessService extends TypertRemoteService {
     const request = teammateRequest.parse(raw);
     if (!teamEnabled(parent)) throw new Error('智能体团队协作未开启；请让用户在模型菜单中开启后再试');
     const subagents = this.ctx.get('subagents');
-    if (!subagents?.getProvider('spawn')?.prepareContinuable) throw new Error('DSH 子智能体服务不可用');
+    // DSH 0.3.0 declares `continuable`; older hosts implement prepareContinuable() instead.
+    const spawn = subagents?.getProvider('spawn') as { continuable?: boolean; prepareContinuable?: unknown } | undefined;
+    if (!subagents || !(spawn?.continuable || spawn?.prepareContinuable)) throw new Error('DSH 子智能体服务不可用');
     if ((await this.bindings.readDelegated(parent.id))?.delegation.discussion) throw new Error('只读会话不能参与智能体团队');
     const parentBinding = await this.bindings.read(parent.id);
     // A Lead running in a delegation worktree works there, as the runner resolves it.
@@ -1331,7 +1333,7 @@ export class HarnessService extends TypertRemoteService {
     const hostAgents = (hostCtx.get('agents') ?? this.ctx.agents) as typeof this.ctx.agents & {
       create?: (options: Record<string, unknown>) => Promise<{ agent?: Agent; dispose?: () => Promise<void> }>;
     };
-    const buildForkSeed = (dshSession as { buildForkSeed?: (events: readonly SessionEvent[], boundary: number) => SessionEvent[] }).buildForkSeed;
+    const buildForkSeed = (dshSession as unknown as { buildForkSeed?: (events: readonly SessionEvent[], boundary: number) => SessionEvent[] }).buildForkSeed;
     const toSeq = (dshSession as { SessionSeq?: (n: number) => number }).SessionSeq ?? ((n: number) => n);
     const toOffset = (dshSession as { SessionLogOffset?: (n: number) => number }).SessionLogOffset ?? ((n: number) => n);
     if (typeof hostAgents?.create !== 'function' || typeof buildForkSeed !== 'function') {
@@ -1387,13 +1389,13 @@ export class HarnessService extends TypertRemoteService {
       throw error;
     }
     const childAgent = handle.agent ?? await this.agent(childId);
-    const lastRootChange = [...seed].reverse().find(event => event.type === 'workspace-root/change') as { data?: { cwd?: string } } | undefined;
+    const lastRootChange = [...seed].reverse().find(event => (event.type as string) === 'workspace-root/change') as { data?: { cwd?: string } } | undefined;
     const activeCwd = lastRootChange?.data?.cwd ?? this.sessionCwd(childAgent, undefined);
     if (activeCwd !== targetCwd && activeCwd !== targetWorkspace.path) {
       const wd = this.ctx.get('workingDirectory') as { set?: (agent: Agent, path: string) => Promise<string> } | undefined;
       if (wd?.set) await wd.set(childAgent, targetWorkspace.path);
       else {
-        childAgent.session.append('workspace-root/change', { cwd: targetWorkspace.path });
+        (childAgent.session as unknown as { append(type: string, data: unknown): unknown }).append('workspace-root/change', { cwd: targetWorkspace.path });
         await this.ctx.sessions.flush(childAgent.session);
       }
     }
@@ -2023,7 +2025,7 @@ export class HarnessService extends TypertRemoteService {
 
       // ponytail: DSH 0.1.6 only exposes preset-event invalidation; use a skill-specific event when available.
       // Re-announce the unchanged preset; no preset selection or durable event is written.
-      const preset = this.ctx.get('sessionProjections')?.stateOf(agent.session, 'agentPreset') ?? agent.session.header.agentPreset;
+      const preset = this.ctx.get('sessionProjections')?.stateOf(agent.session, 'agentPreset') as string | null | undefined ?? agent.session.header.agentPreset;
       this.ctx.emit('agent-preset/selected', SessionId(request.sessionId), preset ?? '');
       return this.view(binding, false, agent.session.snapshotEvents());
     });
@@ -2832,7 +2834,8 @@ export class HarnessService extends TypertRemoteService {
       }
     }
     if (!agent) return null; // An unloaded Team member's own route is read again once it runs.
-    const selection = this.ctx.get('sessionProjections')?.stateOf(agent.session, 'modelSelection');
+    const selection = this.ctx.get('sessionProjections')?.stateOf(agent.session, 'modelSelection') as
+      { pending?: { provider: string; model: string } | null; lastUsed?: { provider: string; model: string } | null } | undefined;
     provider ??= selection?.pending?.provider ?? selection?.lastUsed?.provider ?? agent.session.requestHeader()?.config.provider
       ?? this.ctx.get('agentDefaultModel')?.currentSelection().provider;
     if (provider === 'deepseek-account') {

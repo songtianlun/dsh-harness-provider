@@ -7,7 +7,7 @@ import { Context } from '@deepseek-ai/cordis';
 import Agents from '@deepseek-ai/dsh-agent';
 import Loop from '@deepseek-ai/dsh-agent-loop';
 import Llm, { LlmAdapter, createUserMessage } from '@deepseek-ai/dsh-llm';
-import Sessions, { SessionId } from '@deepseek-ai/dsh-session';
+import Sessions, { SessionId, createLiveSession } from './sessions.mjs';
 import Projections from '@deepseek-ai/dsh-session-projection';
 import Titles from '@deepseek-ai/dsh-session-title';
 import Prompt from '@deepseek-ai/dsh-system-prompt';
@@ -132,7 +132,7 @@ test('a newer user message and a manual rename supersede unfinished title reques
 
 test('native sessions still wait for their own model route and do not use the Harness bridge', async t => {
  const f = await mount(t);
- const session = f.ctx.sessions.create(SessionId('native-session'));
+ const session = await createLiveSession(f.ctx, SessionId('native-session'));
  session.append('user/message', user('原生会话'), { surfaceOp: 'append' });
  await settle();
  assert.equal(f.requests.length, 0);

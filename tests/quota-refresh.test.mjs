@@ -192,7 +192,7 @@ test('only the visible main-view Harness session reports itself viewed', async (
   await page.evaluate(() => window.__view.hide(false));
   assert.equal(await page.evaluate(() => window.__view.seat.viewed.length), 2);
   // The host may retain an old conversation component; once it leaves mainView it must stop keeping its process alive.
-  await page.evaluate(async () => { window.__view.current(false); await new Promise(requestAnimationFrame); document.dispatchEvent(new Event('visibilitychange')); });
+  await page.evaluate(async () => { window.__view.current(false); await new Promise(requestAnimationFrame); await new Promise(r => setTimeout(r, 30)); document.dispatchEvent(new Event('visibilitychange')); });
   assert.equal(await page.evaluate(() => window.__view.seat.viewed.length), 2);
  } finally { await browser.close(); }
 });

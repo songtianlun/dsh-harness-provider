@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 import { dirname, resolve } from 'node:path';
 import { build } from 'esbuild';
 import { chromium } from '@playwright/test';
+import { stubPrimitives } from './primitives.mjs';
 
 /** Runs `run` on a page holding the client bundle with the dock's pick components exported. */
 async function withDock(run, { touch = false } = {}) {
@@ -12,7 +13,7 @@ async function withDock(run, { touch = false } = {}) {
  const nodePaths = [dirname(dirname(require.resolve('react/package.json'))), dirname(dirname(require.resolve('react-dom/package.json')))];
  const bundle = await build({
   stdin: { contents: `${await readFile('src/client.tsx', 'utf8')}\nexport { DispatchPick, QuotaChip, setLinkPanel, trackTyping, styles };\nexport { createRoot } from 'react-dom/client';\nexport { createElement } from 'react';`, resolveDir: resolve('src'), loader: 'tsx' },
-  bundle: true, write: false, platform: 'browser', format: 'iife', globalName: 'HarnessProvider', jsx: 'automatic', nodePaths, logLevel: 'warning', external: ['@deepseek-ai/dsh-client-ui-primitives'],
+  bundle: true, write: false, platform: 'browser', format: 'iife', globalName: 'HarnessProvider', jsx: 'automatic', nodePaths, logLevel: 'warning', plugins: [stubPrimitives],
  });
  const browser = await chromium.launch({ headless: true });
  try {

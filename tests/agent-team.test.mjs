@@ -9,7 +9,7 @@ import { Context, Service } from '@deepseek-ai/cordis';
 import Typert from '@deepseek-ai/dsh-typert-registry';
 import Agents from '@deepseek-ai/dsh-agent';
 import Llm, { LlmAdapter, createUserMessage } from '@deepseek-ai/dsh-llm';
-import Sessions from '@deepseek-ai/dsh-session';
+import Sessions from './sessions.mjs';
 import Projections from '@deepseek-ai/dsh-session-projection';
 import Prompt from '@deepseek-ai/dsh-system-prompt';
 import Tools from './tools.mjs';
@@ -111,9 +111,6 @@ test('an external Harness Lead runs a Team of external and native teammates thro
   };
   try {
     for (const host of [Llm, Sessions, Projections, Prompt, Tools]) await ctx.plugin(host);
-    // Newer hosts pick their tool registry in the composition; older ones have none to pick.
-    const registry = await import('@deepseek-ai/dsh-tool-registry-native').catch(() => undefined);
-    if (registry) await ctx.plugin(plugin(registry));
     await ctx.plugin(Agents);
     await ctx.plugin(WorkingDirectory);
     await ctx.plugin(LocalAttachments, { dshHome: root });

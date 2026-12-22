@@ -5,6 +5,7 @@ import { dirname, join, resolve } from 'node:path';
 import { createRequire } from 'node:module';
 import { test } from 'node:test';
 import { build } from 'esbuild';
+import { stubPrimitives } from './primitives.mjs';
 import { chromium, expect } from '@playwright/test';
 import { Context, Service } from '@deepseek-ai/cordis';
 import Typert from '@deepseek-ai/dsh-typert-registry';
@@ -165,7 +166,7 @@ createRoot(document.querySelector('#root')).render(<App />);`,
       resolveDir: resolve('src'), loader: 'tsx',
     },
     bundle: true, write: false, platform: 'browser', format: 'iife', jsx: 'automatic', nodePaths, logLevel: 'warning',
-    external: ['@deepseek-ai/dsh-client-ui-primitives'],
+    plugins: [stubPrimitives],
   });
   const browser = await chromium.launch({ headless: true });
   try {

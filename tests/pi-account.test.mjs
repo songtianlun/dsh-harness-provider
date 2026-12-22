@@ -13,26 +13,28 @@ import { defaultSettings } from '../dist/settings.js';
 // Pi's openai-codex provider reads no quota itself; the subscription windows ride on the response headers of every
 // model request. The bundled extension forwards them, pi-acp turns them into `usage_update._meta.dshAccount`, and the
 // profile maps that onto the same account snapshot the Codex Harness shows.
+const FUTURE_WEEK = Math.floor(Date.now() / 1000) + 7 * 86400;
+const FUTURE_FIVE_HOUR = Math.floor(Date.now() / 1000) + 5 * 3600;
 const HEADERS = {
   'x-codex-plan-type': 'prolite',
   'x-codex-primary-used-percent': '4',
   'x-codex-primary-window-minutes': '10080',
-  'x-codex-primary-reset-at': '1796889722',
+  'x-codex-primary-reset-at': String(FUTURE_WEEK),
   'x-codex-secondary-used-percent': '37',
   'x-codex-secondary-window-minutes': '300',
-  'x-codex-secondary-reset-at': '1796807522',
+  'x-codex-secondary-reset-at': String(FUTURE_FIVE_HOUR),
 };
 
 test('Pi 周用量响应头映射为与 Codex 相同的账户快照', () => {
-  const snapshot = piAccountSnapshot({ plan: 'prolite', primary: { usedPercent: 4, windowMinutes: 10080, resetsAt: 1796889722 }, secondary: { usedPercent: 37, windowMinutes: 300, resetsAt: 1796807522 } });
+  const snapshot = piAccountSnapshot({ plan: 'prolite', primary: { usedPercent: 4, windowMinutes: 10080, resetsAt: FUTURE_WEEK }, secondary: { usedPercent: 37, windowMinutes: 300, resetsAt: FUTURE_FIVE_HOUR } });
   assert.deepEqual(snapshot, codexAccountSnapshot({ rateLimits: { planType: 'prolite',
-    primary: { usedPercent: 4, windowDurationMins: 10080, resetsAt: 1796889722 }, secondary: { usedPercent: 37, windowDurationMins: 300, resetsAt: 1796807522 } } }));
+    primary: { usedPercent: 4, windowDurationMins: 10080, resetsAt: FUTURE_WEEK }, secondary: { usedPercent: 37, windowDurationMins: 300, resetsAt: FUTURE_FIVE_HOUR } } }));
   assert.equal(snapshot.credits.periodType, 'seven_day');
-  assert.deepEqual(snapshot.credits.productUsage, [{ product: '5-hour window', usagePercent: 37, resetsAt: new Date(1796807522 * 1000).toISOString() }]);
+  assert.deepEqual(snapshot.credits.productUsage, [{ product: '5-hour window', usagePercent: 37, resetsAt: new Date(FUTURE_FIVE_HOUR * 1000).toISOString() }]);
 });
 
 test('Pi 周用量只在 5 小时窗口时它作为主环；没有窗口就没有快照', () => {
-  const fiveHourOnly = piAccountSnapshot({ primary: { usedPercent: 50, windowMinutes: 300, resetsAt: 1796807522 } });
+  const fiveHourOnly = piAccountSnapshot({ primary: { usedPercent: 50, windowMinutes: 300, resetsAt: FUTURE_FIVE_HOUR } });
   assert.equal(fiveHourOnly.credits.periodType, 'five_hour');
   assert.equal(fiveHourOnly.credits.productUsage, undefined);
   // A header the endpoint did not send, or a value it left blank, is not a window.
@@ -45,9 +47,9 @@ test('Pi 周用量只在 5 小时窗口时它作为主环；没有窗口就没�
 test('Pi 响应头解析：只认 x-codex-* 用量头，忽略其他头，缺失或非法值不构成窗口', () => {
   const headers = new Headers({ ...HEADERS, 'content-type': 'text/event-stream', 'x-codex-credits-balance': '0', 'x-codex-primary-reset-after-seconds': '411375' });
   const raw = piAccountHeaders(headers);
-  assert.deepEqual(raw, { plan: 'prolite', primary: { usedPercent: 4, windowMinutes: 10080, resetsAt: 1796889722 }, secondary: { usedPercent: 37, windowMinutes: 300, resetsAt: 1796807522 } });
+  assert.deepEqual(raw, { plan: 'prolite', primary: { usedPercent: 4, windowMinutes: 10080, resetsAt: FUTURE_WEEK }, secondary: { usedPercent: 37, windowMinutes: 300, resetsAt: FUTURE_FIVE_HOUR } });
   // An unset secondary (blank reset, zero minutes) is no window; a plan header alone is no snapshot.
-  const weekly = new Headers({ 'x-codex-plan-type': 'prolite', 'x-codex-primary-used-percent': '12', 'x-codex-primary-window-minutes': '10080', 'x-codex-primary-reset-at': '1796889722',
+  const weekly = new Headers({ 'x-codex-plan-type': 'prolite', 'x-codex-primary-used-percent': '12', 'x-codex-primary-window-minutes': '10080', 'x-codex-primary-reset-at': String(FUTURE_WEEK),
     'x-codex-secondary-used-percent': '0', 'x-codex-secondary-window-minutes': '0', 'x-codex-secondary-reset-at': '' });
   const parsed = piAccountHeaders(weekly);
   assert.equal(parsed.secondary, undefined);
@@ -101,7 +103,7 @@ createInterface({ input: process.stdin }).on('line', line => {
 });
 `;
 
-const ACCOUNT = JSON.stringify({ plan: 'prolite', primary: { usedPercent: 4, windowMinutes: 10080, resetsAt: 1796889722 } });
+const ACCOUNT = JSON.stringify({ plan: 'prolite', primary: { usedPercent: 4, windowMinutes: 10080, resetsAt: FUTURE_WEEK } });
 
 async function fixture(extraEnv = {}) {
   const root = await mkdtemp(join(tmpdir(), 'dsh-pi-account-'));
@@ -171,9 +173,9 @@ test('Pi 初始额度查询使用自己的 OAuth 账户，只读官方接口，�
   const calls = [];
   const request = async (url, init) => {
     calls.push({ url, init });
-    return { ok: true, json: async () => ({ plan_type: 'prolite', rate_limit: { primary_window: { used_percent: 4, limit_window_seconds: 604800, reset_at: 1796889722 }, secondary_window: { used_percent: 37, limit_window_seconds: 18000, reset_at: 1796807522 } } }) };
+    return { ok: true, json: async () => ({ plan_type: 'prolite', rate_limit: { primary_window: { used_percent: 4, limit_window_seconds: 604800, reset_at: FUTURE_WEEK }, secondary_window: { used_percent: 37, limit_window_seconds: 18000, reset_at: FUTURE_FIVE_HOUR } } }) };
   };
-  assert.deepEqual(await readAccount(token, request), { ...JSON.parse(ACCOUNT), secondary: { usedPercent: 37, windowMinutes: 300, resetsAt: 1796807522 } });
+  assert.deepEqual(await readAccount(token, request), { ...JSON.parse(ACCOUNT), secondary: { usedPercent: 37, windowMinutes: 300, resetsAt: FUTURE_FIVE_HOUR } });
   assert.equal(calls[0].url, 'https://chatgpt.com/backend-api/wham/usage');
   assert.deepEqual(calls[0].init.headers, { authorization: `Bearer ${token}`, 'chatgpt-account-id': 'pi-account' });
   assert.equal(calls[0].init.redirect, 'error');
@@ -240,7 +242,7 @@ test('Pi 会话启动即加载用量扩展；回复后的 setStatus 用量记录
     const output = session.outputs[Symbol.asyncIterator]();
     value(await session.execute({ type: 'turn.start', turnId: 'host-1', input: [{ type: 'text', text: 'hello' }] }));
     const account = await until(output, 'session.account.changed');
-    assert.deepEqual(account.account, { plan: 'prolite', credits: { usedPercent: 4, periodType: 'seven_day', resetsAt: new Date(1796889722 * 1000).toISOString() } });
+    assert.deepEqual(account.account, { plan: 'prolite', credits: { usedPercent: 4, periodType: 'seven_day', resetsAt: new Date(FUTURE_WEEK * 1000).toISOString() } });
     // The runner feeds this event to the service's actual quota callback; no account probe can seed Pi's cache.
     ctx.harness.runner.accountChanged('pi', account.account);
     assert.deepEqual(await ctx.harness.quota({ sessionId: 'source' }), accountQuota(account.account, 'pi'));

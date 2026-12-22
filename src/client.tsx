@@ -989,10 +989,10 @@ export function LinkedProjectsPanel({ sessionId, projects, linkProjects, directo
 const RADIUS = 5.5, CIRCUMFERENCE = 2 * Math.PI * RADIUS;
 
 export function NativeModelLabel({ sessionId, provider, model, placement, readQuota, resolveText, t }:
-  PropsRuntime<'conversation.input.model.label'> & PropsLocale<'harness'> & {
+  PropsRuntime<'conversation.input.model.label'> & PropsLocale<'harness'> & InjectFace<{
     readQuota: (id: string, provider: string) => Promise<Quota>;
     resolveText: (text: NonNullable<PropsRuntime<'conversation.input.model.label'>['model']['badge']>['text']) => string;
-  }) {
+  }>) {
   const quota = usePolled<Quota>(() => provider.id === 'baidu-oneapi' ? readQuota(sessionId, provider.id) : Promise.resolve(null),
     60_000, [sessionId, provider.id]);
   const multiplier = placement !== 'trigger' && quota && 'multipliers' in quota ? quota.multipliers?.[model.id] : undefined;
@@ -1316,7 +1316,7 @@ export type ForkDialogInjected = {
   openSession: (sessionId: string) => void;
 };
 
-export function ForkDialogOverlay({ subscribe, close, loadState, loadWorkspaces, fork, openSession, t }: InjectFace<ForkDialogInjected>) {
+export function ForkDialogOverlay({ subscribe, close, loadState, loadWorkspaces, fork, openSession, t }: PropsLocale<'harness'> & InjectFace<ForkDialogInjected>) {
   const [req, setReq] = useState<ForkDialogRequest | null>(null);
   const [state, setState] = useState<State | null>(null);
   const [workspaces, setWorkspaces] = useState<Workspaces>([]);
@@ -1377,11 +1377,11 @@ export function ForkDialogOverlay({ subscribe, close, loadState, loadWorkspaces,
   const selectedWorkspace = workspaces.find(w => w.id === workspaceId);
   const harnessOptions: Array<{ id: State['harness']; label: string; kind: 'dsh' | 'codex' | 'claude-code' | 'antigravity' | 'pi' | 'opencode' | 'workbuddy' }> = state?.harnessCatalog?.length
     ? state.harnessCatalog.map(item => ({ id: item.id as State['harness'], label: item.label, kind: item.kind }))
-    : (state?.availableHarnesses ?? []).map(id => ({ id, label: harnessLabel(id), kind: harnessKind(id) ?? 'codex' }));
+    : (state?.availableHarnesses ?? []).map(id => ({ id, label: harnessLabel(id, t), kind: harnessKind(id) ?? 'codex' }));
   // The catalog usually lists DSH native itself; add it only when missing (e.g. hidden in settings).
   if (!harnessOptions.some(item => item.id === 'dsh')) harnessOptions.unshift({ id: 'dsh', label: t('native'), kind: 'dsh' });
   if (currentHarness !== 'dsh' && !harnessOptions.some(item => item.id === currentHarness)) {
-    harnessOptions.push({ id: currentHarness, label: harnessLabel(currentHarness), kind: harnessKind(currentHarness) ?? 'codex' });
+    harnessOptions.push({ id: currentHarness, label: harnessLabel(currentHarness, t), kind: harnessKind(currentHarness) ?? 'codex' });
   }
 
   async function submit() {
@@ -1479,7 +1479,7 @@ export function ForkDialogOverlay({ subscribe, close, loadState, loadWorkspaces,
   </div>;
 }
 
-export function DispatchConfirmOverlay({ subscribe, loadModels, answer, t }: InjectFace<DispatchConfirmInjected>) {
+export function DispatchConfirmOverlay({ subscribe, loadModels, answer, t }: PropsLocale<'harness'> & InjectFace<DispatchConfirmInjected>) {
   const [pending, setPending] = useState<PendingDispatch>(null);
   const [harness, setHarness] = useState<State['harness']>('dsh');
   const [model, setModel] = useState('');
@@ -3824,7 +3824,7 @@ export async function apply(ctx: Context): Promise<void> {
       return result;
     };
     scope.slots.inject('conversation.input.model.label', () => scope.slots.register({
-      name: 'conversation.input.model.label', id: 'harness-model-billing', locale: 'harness',
+      name: 'conversation.input.model.label', locale: 'harness',
       inject: () => ({ readQuota: readNativeQuota, resolveText: (text: NonNullable<PropsRuntime<'conversation.input.model.label'>['model']['badge']>['text']) => ctx.locale.resolveText(text) }),
     }, NativeModelLabel));
     scope.slots.inject('conversation.input.left',()=>scope.slots.register({
@@ -4022,7 +4022,7 @@ export async function apply(ctx: Context): Promise<void> {
       loadState: sessionId => value(scope.remote.harness.state({ sessionId })),
       loadWorkspaces: sessionId => value(scope.remote.harness.workspaces({ sessionId })),
       fork: request => value(scope.remote.harness.fork!(request)),
-      openSession: sessionId => { (ctx.get('uiWorkspace') as UiWorkspace | undefined)?.openSession(sessionId); },
+      openSession: sessionId => { (ctx.get('uiWorkspace') as UiWorkspace | undefined)?.openSession(sessionId as SessionId); },
     };
     scope.effect(() => scope.slots.inject('shell.overlay', () => scope.slots.register({ name: 'shell.overlay', id: 'harness-fork-dialog', locale: 'harness',
       inject: () => forkDialog }, ForkDialogOverlay as never)), 'harness: fork dialog');

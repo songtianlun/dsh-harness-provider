@@ -35,7 +35,7 @@ test('real slash skill source follows Harness selection, invalidates pending cat
   // Execute the shipped DSH browser source, including its real per-session cache and invalidation callbacks.
   let plugin,source;
   runInNewContext(await readFile('node_modules/@deepseek-ai/dsh-client-ui-skill/lib/client.js','utf8'),{
-   AbortController,console,window:{__ModuleLoader__:{load(entry){plugin=entry.factory(name=>name.includes('primitives')?{rankByName:(items,query)=>items.filter(item=>item.name.includes(query))}:{});}}},
+   AbortController,console,window:{__ModuleLoader__:{load(entry){plugin=entry.factory(name=>name.includes('primitives')?{rankByName:(items,query)=>items.filter(item=>item.name.includes(query))}:name==='react/jsx-runtime'?{jsx:()=>null,jsxs:()=>null,Fragment:Symbol('Fragment')}:{});}}},
   });
   plugin.apply({
    locale:{register(){},bind(){return key=>key;}},slots:{inject(){}},

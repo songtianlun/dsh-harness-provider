@@ -7,6 +7,7 @@ import { createInterface } from 'node:readline';
 import { createRequire } from 'node:module';
 import { test } from 'node:test';
 import { build } from 'esbuild';
+import { stubPrimitives } from './primitives.mjs';
 import { chromium, expect } from '@playwright/test';
 import { Context, Service } from '@deepseek-ai/cordis';
 import Typert from '@deepseek-ai/dsh-typert-registry';
@@ -502,7 +503,7 @@ createRoot(document.querySelector('#root')).render(<App />);`,
       resolveDir: resolve('src'), loader: 'tsx',
     },
     bundle: true, write: false, platform: 'browser', format: 'iife', jsx: 'automatic', nodePaths, logLevel: 'warning',
-    external: ['@deepseek-ai/dsh-client-ui-primitives'],
+    plugins: [stubPrimitives],
   });
 
   const browser = await chromium.launch({ headless: true });
@@ -525,7 +526,7 @@ createRoot(document.querySelector('#root')).render(<App />);`,
     // 设置页默认 Harness 与派发模型选择器展示自定义名称，并隐藏未安装项 (ducc 不在 availableHarnesses 中)
     const select = page.locator('#settings-host').getByRole('button', { name: '新会话默认 Harness', exact: true });
     await expect(select).toHaveText('百度 Codex');
-    assert.deepEqual(await page.locator('#settings-host .hp-dispatch .hp-set-builtin-name').allTextContents(), ['Codex', '百度 Codex']);
+    assert.deepEqual(await page.locator('#settings-host .hp-set-row').filter({ has: page.locator('.hp-set-title', { hasText: '派发默认设置' }) }).locator('.hp-dispatch .hp-set-builtin-name').allTextContents(), ['DSH 原生', 'Codex', '百度 Codex']);
 
     // 动态侧边栏样式：自定义 Harness 的图标与高亮色沿用同底座内置 Harness
     const css = await page.evaluate(() => window.dynamicStyle());

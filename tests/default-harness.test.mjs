@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createRequire } from 'node:module';
 import { build } from 'esbuild';
+import { stubPrimitives } from './primitives.mjs';
 import { chromium, expect } from '@playwright/test';
 import { Context, Service } from '@deepseek-ai/cordis';
 import Typert from '@deepseek-ai/dsh-typert-registry';
@@ -89,7 +90,7 @@ function App() {
 createRoot(document.querySelector('#root')).render(<App />);
 `, resolveDir: resolve('src'), loader: 'tsx'}, bundle: true, write: false, platform: 'browser', format: 'iife', jsx: 'automatic',
     alias: {react: require.resolve('react'), 'react/jsx-runtime': require.resolve('react/jsx-runtime'), 'react-dom': require.resolve('react-dom'), 'react-dom/client': require.resolve('react-dom/client')},
-    external: ['@deepseek-ai/dsh-client-ui-primitives']});
+    plugins: [stubPrimitives]});
   const browser = await chromium.launch({headless: true});
   try {
     const html = '<style>:root{--dsw-alias-label-primary:#eee;--dsw-alias-label-secondary:#bbb;--dsw-alias-label-tertiary:#999;--dsw-alias-border-l2:#333;--dsw-alias-border-l4:#555;--dsw-alias-bg-layer-3:#29292c}body{margin:24px;background:#1b1b1b;color:#eee;font:14px sans-serif}</style><div id="root"></div>';
@@ -101,14 +102,14 @@ createRoot(document.querySelector('#root')).render(<App />);
     const choose = async label => { await select.click(); await menu.getByRole('menuitemradio', {name: label}).click(); await expect(menu).toHaveCount(0); };
     await expect(select).toHaveText('沿用上次选择');
     await select.click();
-    assert.deepEqual(await menu.getByRole('menuitemradio').allTextContents(), ['沿用上次选择', 'DSH 原生', 'Codex', 'Claude Code', 'Antigravity', 'Pi']);
+    assert.deepEqual(await menu.getByRole('menuitemradio').allTextContents(), ['沿用上次选择', 'DSH 原生', 'Codex', 'Claude Code', 'Antigravity', 'Pi', 'OpenCode', 'WorkBuddy']);
     await expect(menu.getByRole('menuitemradio', {checked: true})).toHaveText('沿用上次选择');
     const [button, list] = [await select.boundingBox(), await menu.boundingBox()];
     assert.ok(list.y >= button.y + button.height, '菜单应在按钮下方展开');
     await page.keyboard.press('Escape');
     await expect(menu).toHaveCount(0);
     {
-      const row = page.locator('.hp-set-row').filter({hasText: '派发默认设置'});
+      const row = page.locator('.hp-set-row').filter({has: page.locator('.hp-set-title', {hasText: '派发默认设置'})});
       const [box, hint, picks] = await Promise.all([row, row.locator('.hp-set-title'), row.locator('.hp-dispatch')].map(item => item.boundingBox()));
       assert.ok(picks.y >= hint.y + hint.height && Math.abs(picks.x - box.x) < 1, '派发默认模型的选择器应在标题下方左对齐');
     }
