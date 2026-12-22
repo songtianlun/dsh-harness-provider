@@ -529,16 +529,14 @@ test('Codex 纯额度更新经 ACP 连接上报账户，保留既有上下文占
 test('Claude 早到的额度事件经 ACP 连接抵达插件，后续额度更新不改写上下文', { timeout: 10000 }, async () => {
   const f = await fixture(), updatesFile = join(f.root, 'claude-quota-updates.json');
   const source = await readFile('dist/claude-agent-acp.mjs', 'utf8');
-  const start = source.indexOf('          case "rate_limit_event": {'), end = source.indexOf('          case "conversation_reset": {', start);
+  const start = source.indexOf('      case "rate_limit_event":\n'), end = source.indexOf('      case "system":', start);
   assert.ok(start >= 0 && end > start);
   const updates = [], info = percent => ({ unifiedWindows: { five_hour: { utilization: percent / 100, resetsAt: 1900000000 } } });
-  const handler = runInNewContext(`(async function(message, lastAssistantTotalUsage) { switch(message.type) { ${source.slice(start, end)} } })`, {
-    params: { sessionId: 'native-session' }, session: { contextWindowSize: 200000 }, attachUsageModel: update => update,
-    sendUpdate: async ({ update }) => updates.push(update),
-  });
-  await handler({ type: 'rate_limit_event', rate_limit_info: info(21) }, null);
+  const handler = runInNewContext(`(function(message) { switch(message.type) { ${source.slice(start, end)} } })`);
+  const reports = lastTotal => ({ lastTotal, contextWindow: 200000, idleCompaction: { noteRateLimit() {} }, sendUsage: update => updates.push(update) });
+  handler.call(reports(null), { type: 'rate_limit_event', rate_limit_info: info(21) });
   updates.push({ sessionUpdate: 'usage_update', used: 4200, size: 200000 });
-  await handler({ type: 'rate_limit_event', rate_limit_info: info(22) }, 4200);
+  handler.call(reports(4200), { type: 'rate_limit_event', rate_limit_info: info(22) });
   await writeFile(updatesFile, JSON.stringify(updates));
   const adapter = new AcpAdapter({ profile: { ...f.profile, harnessId: 'claude-code', kind: 'claude-code', accountUpdate: claudeProfile({ environment: {} }).accountUpdate }, environment: { PEER_UPDATES: updatesFile } });
   try {

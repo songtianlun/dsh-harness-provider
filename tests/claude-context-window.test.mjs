@@ -1,17 +1,22 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ClaudeAcpAgent } from '@agentclientprotocol/claude-agent-acp/dist/acp-agent.js';
+import { SessionReports } from '../node_modules/@agentclientprotocol/claude-agent-acp/dist/v2/reports.js';
 
-test('Claude ACP reads the window for a model without a 1m name suffix', async () => {
-  const session = {
-    query: { getContextUsage: async () => ({ rawMaxTokens: 1_000_000 }) },
-    models: { currentModelId: 'claude-opus-5-5' },
-    contextWindowSize: 200_000,
-    contextWindowAuthoritative: false,
-  };
-  const agent = { sessions: { session }, logger: { error: () => {} } };
-  ClaudeAcpAgent.prototype.refreshContextWindowInBackground.call(agent, 'session', session);
+test('Claude ACP v2 reads the window for a model without a 1m name suffix', async () => {
+  const reports = new SessionReports({
+    sessionId: 'session',
+    logger: { log() {}, error() {} },
+    promptSuggestions: { meta: false, update: false },
+    emit() {},
+    clientTitle() {},
+    titledSession: () => undefined,
+    isBusy: () => false,
+    compact() {},
+  });
+  reports.query = { getContextUsage: async () => ({ rawMaxTokens: 1_000_000 }) };
+  reports.seedContextWindow('claude-opus-5-5', undefined);
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(session.contextWindowSize, 1_000_000);
-  assert.equal(session.contextWindowAuthoritative, true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reports.contextWindow, 1_000_000);
+  assert.equal(reports.contextWindowAuthoritative, true);
 });

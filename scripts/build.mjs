@@ -93,37 +93,82 @@ const quietBypassNotice = {
       source = source.replace(promptReturnSeam, '    const usage = session.dshSettledUsage;\n    session.dshSettledUsage = void 0;\n    return usage ? { stopReason, usage } : { stopReason };\n  }\n  async cancel(params) {');
       return { contents: source, loader: 'js' };
     });
-    pluginBuild.onLoad({ filter: /claude-agent-acp[\\/]dist[\\/]acp-agent\.js$/ }, async ({ path }) => {
-      let source = await readFile(path, 'utf8');
-      // Quota is independent of context usage, including before the first token snapshot of a turn.
-      const quotaSeam = '                    case "rate_limit_event": {\n                        if (lastAssistantTotalUsage !== null) {\n                            await sendUpdate({\n                                sessionId: params.sessionId,\n                                update: attachUsageModel({\n                                    sessionUpdate: "usage_update",\n                                    used: lastAssistantTotalUsage,\n                                    size: session.contextWindowSize,\n                                    _meta: { "_claude/rateLimit": message.rate_limit_info },\n                                }),\n                            });\n                        }\n                        break;\n                    }';
-      if (source.split(quotaSeam).length !== 2) throw new Error('claude-agent-acp rate limits notification seam changed');
-      source = source.replace(quotaSeam, '                    case "rate_limit_event": {\n                        await sendUpdate({\n                            sessionId: params.sessionId,\n                            update: attachUsageModel({\n                                sessionUpdate: "usage_update",\n                                used: 0,\n                                size: 0,\n                                _meta: { "_claude/rateLimit": message.rate_limit_info },\n                            }),\n                        });\n                        break;\n                    }');
-      // The API runs server tools (advisor, web search), never the local tool runner. When Claude calls one beside a client tool, the API
-      // drops it without a result and Claude calls it again under a new id, so the orphan must not fail a turn that ended normally.
-      // Upstream made the same fix in 0.117.0 for v1 only; its v2 is a rewrite with its own handling, so recheck this when upgrading.
-      const dispatchedSeam = '        if (isToolUseBlock(block))\n            recordDispatchedToolCall(session, block.id);';
-      if (source.split(dispatchedSeam).length !== 2) throw new Error('claude-agent-acp dispatched tool seam changed');
-      source = source.replace(dispatchedSeam, dispatchedSeam.replace('isToolUseBlock(block)', 'isToolUseBlock(block) && block.type !== "server_tool_use"'));
-      const modelsSeam = '            const settingsAvailableModels = settingsManager.getSettings().availableModels;';
-      if (source.split(modelsSeam).length !== 2) throw new Error('claude-agent-acp Comate model directory seam changed');
-      source = `import { comateClaudeModels } from ${JSON.stringify(resolve('src/comate-models.ts'))};\n` + source.replace(modelsSeam,
-        '            initializationResult.models = comateClaudeModels(initializationResult.models, process.env.DSH_COMATE_MODELS);\n' + modelsSeam);
-      const launchModelSeam = 'await resumedModelHint, resolvedProvider?.listedModels !== undefined);';
-      if (source.split(launchModelSeam).length !== 2) throw new Error('claude-agent-acp Comate startup model call changed');
-      source = source.replace(launchModelSeam, 'await resumedModelHint, resolvedProvider?.listedModels !== undefined, process.env.DSH_COMATE_MODELS ? options.model : undefined);');
+    // Quota is independent of context usage, including before the first token snapshot of a turn.
+    pluginBuild.onLoad({ filter: /claude-agent-acp[\\/]dist[\\/]v2[\\/]reports\.js$/ }, async ({ path }) => {
+      const source = await readFile(path, 'utf8');
+      const quotaSeam = `            case "rate_limit_event":
+                this.idleCompaction?.noteRateLimit(message.rate_limit_info);
+                // Sent before the turn's first usage: it goes out with that usage.
+                // TODO: once v2 is stable, send it at once without \`used\` and \`size\`
+                // and drop \`pendingRateLimit\`. Both are patch fields since schema
+                // v2.0.0-beta.6, but clients on an earlier beta reject an update
+                // without them.
+                if (this.lastTotal === null) {
+                    this.pendingRateLimit = message.rate_limit_info;
+                }
+                else {
+                    this.sendUsage({
+                        sessionUpdate: "usage_update",
+                        used: this.lastTotal,
+                        size: this.contextWindow,
+                        _meta: { "_claude/rateLimit": message.rate_limit_info },
+                    });
+                }
+                return true;`;
+      if (source.split(quotaSeam).length !== 2) throw new Error('claude-agent-acp v2 rate limits notification seam changed');
+      return {
+        contents: source.replace(quotaSeam, `            case "rate_limit_event":
+                this.idleCompaction?.noteRateLimit(message.rate_limit_info);
+                this.sendUsage({
+                    sessionUpdate: "usage_update",
+                    used: 0,
+                    size: 0,
+                    _meta: { "_claude/rateLimit": message.rate_limit_info },
+                });
+                return true;`),
+        loader: 'js',
+      };
+    });
+    // Claude replays marker-only /rename as a user turn although the CLI handled it locally.
+    pluginBuild.onLoad({ filter: /claude-agent-acp[\\/]dist[\\/]message-filters\.js$/ }, async ({ path }) => {
+      const source = await readFile(path, 'utf8');
       const seam = 'const REPLAY_HIDDEN_COMMANDS = new Set([\n';
       if (source.split(seam).length !== 2) throw new Error('claude-agent-acp local command replay seam changed');
-      return { contents: source.replace(seam, seam + '    "/rename",\n') + '\nexport { parseSteerRequest };\n', loader: 'js' };
+      return { contents: source.replace(seam, seam + '    "/rename",\n'), loader: 'js' };
     });
-    // Ducc sets its policy from --model. Report that selection instead of the old transcript model,
-    // without sending setModel for a model the SDK already supplied at launch.
-    pluginBuild.onLoad({ filter: /claude-agent-acp[\\/]dist[\\/]session-model\.js$/ }, async ({ path }) => {
+    // Ducc sets its policy from --model. Forward that startup model into v2's sessionModels().
+    pluginBuild.onLoad({ filter: /claude-agent-acp[\\/]dist[\\/]v2[\\/]agent\.js$/ }, async ({ path }) => {
+      const source = await readFile(path, 'utf8');
+      const launchModelSeam = 'models = await sessionModels(q, initialization.models, settings, routing.models, routing.narrowsModels, resumed, sessionId, this.logger, querySettings, cliSettings);';
+      if (source.split(launchModelSeam).length !== 2) throw new Error('claude-agent-acp v2 Comate startup model call changed');
+      return {
+        contents: source.replace(launchModelSeam, 'models = await sessionModels(q, initialization.models, settings, routing.models, routing.narrowsModels, resumed, sessionId, this.logger, querySettings, cliSettings, process.env.DSH_COMATE_MODELS ? options.model : undefined);'),
+        loader: 'js',
+      };
+    });
+    pluginBuild.onLoad({ filter: /claude-agent-acp[\\/]dist[\\/]v2[\\/]setup\.js$/ }, async ({ path }) => {
       let source = await readFile(path, 'utf8');
       for (const [seam, replacement] of [
-        ['resumedModelHint, narrowedByGateway = false) {', 'resumedModelHint, narrowedByGateway = false, startupModel) {'],
-        ['    if (process.env.ANTHROPIC_MODEL) {', '    const launched = models.find(model => model.value === startupModel);\n    if (launched) {\n        currentModel = launched;\n        resolvedFromInput = startupModel;\n    }\n    else if (process.env.ANTHROPIC_MODEL) {'],
-        ['const skipSetModel = (resolvedFromInput', 'const skipSetModel = launched !== undefined || (resolvedFromInput'],
+        ['cliSettings) {', 'cliSettings, startupModel) {'],
+        ['const models = await getAvailableModels(query, narrowed, sdkModels, settings, logger, resumed !== undefined, sessionId, resumed?.model, narrowedByProvider, cliSettings);',
+          'const models = await getAvailableModels(query, narrowed, sdkModels, settings, logger, resumed !== undefined, sessionId, resumed?.model, narrowedByProvider, cliSettings, startupModel);'],
+      ]) {
+        if (source.split(seam).length !== 2) throw new Error('claude-agent-acp v2 setup startup model seam changed');
+        source = source.replace(seam, replacement);
+      }
+      return { contents: source, loader: 'js' };
+    });
+    // Ducc sets its policy from --model and supplies its Comate catalog through DSH_COMATE_MODELS. Report that
+    // selection instead of the old transcript model, without sending setModel for a model already supplied at launch.
+    pluginBuild.onLoad({ filter: /claude-agent-acp[\\/]dist[\\/]session-model\.js$/ }, async ({ path }) => {
+      let source = await readFile(path, 'utf8');
+      source = `import { comateClaudeModels } from ${JSON.stringify(resolve('src/comate-models.ts'))};\n` + source;
+      for (const [seam, replacement] of [
+        ['export async function sessionModelRows(sdkModels, settings, querySettings, narrow, resumedModel) {',
+          'export async function sessionModelRows(sdkModels, settings, querySettings, narrow, resumedModel) {\n    sdkModels = comateClaudeModels(sdkModels, process.env.DSH_COMATE_MODELS);'],
+        ['cliSettings) {', 'cliSettings, startupModel) {'],
+        ['    if (envModel) {', '    const launched = startupModel ? models.find(model => model.value === startupModel) : undefined;\n    if (launched) {\n        currentModel = launched;\n        resolvedFromInput = startupModel;\n    }\n    else if (envModel) {'],
+        ['    const skipSetModel = cliRunsSelectedModel ||', '    const skipSetModel = launched !== undefined || cliRunsSelectedModel ||'],
       ]) {
         if (source.split(seam).length !== 2) throw new Error('claude-agent-acp Comate startup model resolver changed');
         source = source.replace(seam, replacement);
@@ -134,32 +179,12 @@ const quietBypassNotice = {
     // upstream mapAuthFields falls through to notLoggedInAuthStatus().
     pluginBuild.onLoad({ filter: /claude-agent-acp[\\/]dist[\\/]auth-status\.js$/ }, async ({ path }) => {
       const source = await readFile(path, 'utf8');
-      const seam = '    return mapAuthFields({\n        apiProvider: status.apiProvider,\n        subscriptionType: status.subscriptionType,\n        apiKeySource: status.apiKeySource,\n        email: status.email,\n        organization: status.orgName,\n        apiKeyHelper,\n    });';
+      const seam = '    return mapAuthFields({\n        apiProvider: status.apiProvider,\n        subscriptionType: status.subscriptionType,\n        planTier: status.planTier,\n        apiKeySource: status.apiKeySource,\n        email: status.email,\n        organization: status.orgName,\n        apiKeyHelper,\n    });';
       if (source.split(seam).length !== 2) throw new Error('claude-agent-acp auth status seam changed');
       return {
-        contents: source.replace(seam, '    const mapped = mapAuthFields({\n        apiProvider: status.apiProvider,\n        subscriptionType: status.subscriptionType,\n        apiKeySource: status.apiKeySource,\n        email: status.email,\n        organization: status.orgName,\n        apiKeyHelper,\n    });\n    if (mapped.kind === "none" && status.loggedIn) {\n        const account = {};\n        if (status.email)\n            account.email = status.email;\n        if (status.orgName)\n            account.organization = status.orgName;\n        return {\n            kind: "account",\n            label: "Claude",\n            ...(status.authMethod ? { detail: status.authMethod } : {}),\n            ...(Object.keys(account).length ? { account } : {}),\n        };\n    }\n    return mapped;'),
+        contents: source.replace(seam, '    const mapped = mapAuthFields({\n        apiProvider: status.apiProvider,\n        subscriptionType: status.subscriptionType,\n        planTier: status.planTier,\n        apiKeySource: status.apiKeySource,\n        email: status.email,\n        organization: status.orgName,\n        apiKeyHelper,\n    });\n    if (mapped.kind === "none" && status.loggedIn) {\n        const account = {};\n        if (status.email)\n            account.email = status.email;\n        if (status.orgName)\n            account.organization = status.orgName;\n        return {\n            kind: "account",\n            label: "Claude",\n            ...(status.authMethod ? { detail: status.authMethod } : {}),\n            ...(Object.keys(account).length ? { account } : {}),\n        };\n    }\n    return mapped;'),
         loader: 'js',
       };
-    });
-    // Claude's v2 converter throws on its own AIR subagent/background events; carry them as v2 extensions, like Codex.
-    pluginBuild.onLoad({ filter: /claude-agent-acp[\\/]dist[\\/]v2[\\/]session-update\.js$/ }, async ({ path }) => {
-      const source = await readFile(path, 'utf8'), seam = '        case "current_mode_update":';
-      if (source.split(seam).length !== 2) throw new Error('claude-agent-acp v2 background update seam changed');
-      return { contents: source.replace(seam, '        case "subagent_spawned":\n        case "subagent_state_update":\n        case "async_task_spawned":\n        case "async_task_progress":\n        case "async_task_state_update":\n            return { ...update, sessionUpdate: "_" + update.sessionUpdate };\n' + seam), loader: 'js' };
-    });
-    // Expose Claude's existing steering extension on its v2 connection too.
-    pluginBuild.onLoad({ filter: /claude-agent-acp[\\/]dist[\\/]v2[\\/]agent\.js$/ }, async ({ path }) => {
-      let source = await readFile(path, 'utf8');
-      const imported = 'import { ClaudeAcpAgent } from "../acp-agent.js";';
-      const seam = '        .onNotification(v2.methods.agent.session.cancel, ({ params }) => agent.cancel(params));';
-      if (source.split(imported).length !== 2 || source.split(seam).length !== 2) throw new Error('claude-agent-acp v2 steering seam changed');
-      source = source.replace(imported, 'import { ClaudeAcpAgent, parseSteerRequest } from "../acp-agent.js";');
-      return { contents: source.replace(seam, '        .onRequest("_session/steering", { parse: parseSteerRequest }, ({ params }) => agent.steer(params))\n' + seam), loader: 'js' };
-    });
-    pluginBuild.onLoad({ filter: /claude-agent-acp[\\/]dist[\\/]v2[\\/]initialize\.js$/ }, async ({ path }) => {
-      const source = await readFile(path, 'utf8'), seam = 'const UNSERVED_EXTENSION_KEYS = ["steering"];';
-      if (source.split(seam).length !== 2) throw new Error('claude-agent-acp v2 steering capability seam changed');
-      return { contents: source.replace(seam, 'const UNSERVED_EXTENSION_KEYS = [];'), loader: 'js' };
     });
     pluginBuild.onLoad({ filter: /claude-agent-sdk[\\/]sdk\.mjs$/ }, async ({ path }) => {
       let source = await readFile(path, 'utf8');
@@ -167,11 +192,11 @@ const quietBypassNotice = {
       const hits = source.match(notice)?.length ?? 0;
       if (hits !== 1) throw new Error(`build: expected one bypassPermissions canUseTool notice in the Claude Agent SDK, found ${hits}`);
       source = source.replace(notice, 'return;');
-      const argsSeam = /let ([A-Za-z0-9_$]+)=[A-Za-z0-9_$]+\(l\),([A-Za-z0-9_$]+)=\1\?l:s,([A-Za-z0-9_$]+)=\1\?\[\.\.\.i,\.\.\.([A-Za-z0-9_$]+)\]:\[\.\.\.i,l,\.\.\.\4\],([A-Za-z0-9_$]+)=\{command:\2,args:\3,cwd:o,env:c,signal:this\.forwardedAbort\.signal\};/g;
+      const argsSeam = /let ([A-Za-z0-9_$]+)=[A-Za-z0-9_$]+\(l\),([A-Za-z0-9_$]+)=\1\?l:s,([A-Za-z0-9_$]+)=\1\?i:\[\.\.\.i,l\],([A-Za-z0-9_$]+)=\[\.\.\.\3,\.\.\.([A-Za-z0-9_$]+)\],([A-Za-z0-9_$]+)=\{command:\2,args:this\.options\.argsInEnvironment\?\[\.\.\.\3,\.\.\.[A-Za-z0-9_$]+\(\5,([A-Za-z0-9_$]+)\)\]:\4,cwd:o,env:\7,signal:this\.forwardedAbort\.signal\}/g;
       const argsHits = [...source.matchAll(argsSeam)].length;
       if (argsHits !== 1) throw new Error(`claude-agent-sdk extra args seam changed (${argsHits})`);
-      return { contents: source.replace(argsSeam, (match, _isBin, _cmd, _args, flags) =>
-        `const dshExtraArgs=c.DSH_CLAUDE_EXTRA_ARGS?(()=>{try{const p=JSON.parse(c.DSH_CLAUDE_EXTRA_ARGS);return Array.isArray(p)?p.map(String):[]}catch{return[]}})():[];delete c.DSH_CLAUDE_EXTRA_ARGS;if(dshExtraArgs.length)${flags}.unshift(...dshExtraArgs);${match}`), loader: 'js' };
+      return { contents: source.replace(argsSeam, (match, _isBin, _cmd, _prefix, _combined, flags, _opts, envVar) =>
+        `const dshExtraArgs=${envVar}.DSH_CLAUDE_EXTRA_ARGS?(()=>{try{const p=JSON.parse(${envVar}.DSH_CLAUDE_EXTRA_ARGS);return Array.isArray(p)?p.map(String):[]}catch{return[]}})():[];delete ${envVar}.DSH_CLAUDE_EXTRA_ARGS;if(dshExtraArgs.length)${flags}.unshift(...dshExtraArgs);${match}`), loader: 'js' };
     });
   },
 };

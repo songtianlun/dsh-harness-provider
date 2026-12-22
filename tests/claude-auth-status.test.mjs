@@ -31,14 +31,25 @@ async function probeAuthStatus(payload, exitCode = 0) {
 }
 
 test('claude-agent-acp 将无订阅类型的已登录 OAuth（API Usage Billing）识别为已登录', { timeout: 15000 }, async () => {
-  const status = await probeAuthStatus({
+  const oauthToken = await probeAuthStatus({
     loggedIn: true,
     authMethod: 'oauth_token',
     apiProvider: 'firstParty',
   });
-  assert.equal(status?.kind, 'account');
-  assert.equal(status?.label, 'Claude');
-  assert.equal(status?.detail, 'oauth_token');
+  assert.equal(oauthToken?.kind, 'account');
+  assert.equal(oauthToken?.label, 'Claude subscription');
+  assert.equal(oauthToken?.detail, 'OAuth token');
+
+  const consoleOauth = await probeAuthStatus({
+    loggedIn: true,
+    authMethod: 'claude.ai',
+    apiProvider: 'firstParty',
+    email: 'billing@example.com',
+  });
+  assert.equal(consoleOauth?.kind, 'account');
+  assert.equal(consoleOauth?.label, 'Claude');
+  assert.equal(consoleOauth?.detail, 'claude.ai');
+  assert.equal(consoleOauth?.account?.email, 'billing@example.com');
 });
 
 test('claude-agent-acp 对未登录与订阅登录保持原有判定', { timeout: 15000 }, async () => {

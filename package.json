@@ -78,10 +78,10 @@
     "node": ">=22"
   },
   "devDependencies": {
-    "@agentclientprotocol/claude-agent-acp": "0.98.0",
+    "@agentclientprotocol/claude-agent-acp": "0.119.1",
     "@agentclientprotocol/codex-acp": "2.3.0",
-    "@agentclientprotocol/sdk": "2.6.0",
-    "@anthropic-ai/claude-agent-sdk": "0.3.284",
+    "@agentclientprotocol/sdk": "2.15.0",
+    "@anthropic-ai/claude-agent-sdk": "0.3.355",
     "@playwright/test": "1.62.0",
     "@types/node": "24.13.3",
     "esbuild": "0.28.1",

@@ -463,6 +463,8 @@ class AcpProcess {
       .onNotification('session/update', ({ params }) => handlers.update(params as unknown as acp.SessionNotification))
       .onNotification(SUBAGENT_UPDATE, params => params as acp.SessionNotification, ({ params }) => handlers.update(params))
       .onNotification('elicitation/complete', ({ params }) => handlers.elicitationComplete(params as unknown as acp.CompleteElicitationNotification))
+      .onNotification('auth/status_update', () => {})
+      .onNotification('quota/status_update', () => {})
       .onNotification('_auth/status_update', params => params, ({ params }) => handlers.authStatus?.(record(params).authStatus))
       .onRequest('session/request_permission', async ({ params, signal }) => {
         const subject = record(params.subject);
@@ -946,7 +948,7 @@ function diffItem(itemId: string, diff: acp.Diff): HostItem {
 type Pending = { interaction: HostInteraction; settle(response: acp.RequestPermissionResponse | acp.CreateElicitationResponse): void; kind: 'permission' | 'form' | 'url'; form?: Form; elicitationId?: string };
 interface ActiveTurn {
   hostId: HostTurnId; transcript: TranscriptTurn; cancelled: boolean;
-  v2MessageId?: string; v2SeenMessages?: Set<string>; v2Idle?: Record<string, unknown>;
+  v2MessageId?: string; v2SeenMessages?: Set<string>; v2ExpectedIds?: Set<string>; v2SteerPending?: number; v2Idle?: Record<string, unknown>;
   /** No prompt of the user's: the turn shows a cycle the agent ran on its own, and ends with it. */
   continuation?: true;
   message?: HostItemOf<'agentMessage'>; messageId?: string;
@@ -958,7 +960,7 @@ interface ActiveTurn {
   done: PromiseWithResolvers<void>;
 }
 interface SessionOptions { profile: AcpProfile; environment: NodeJS.ProcessEnv; input: OpenSessionInput; additionalCatalog?: HarnessModelCatalog; onClosed(): void }
-type V2Terminal = { decoder: StringDecoder; output: string; exitCode?: number | null; toolCallId?: string };
+type V2Terminal = { decoder: StringDecoder; output: string; command?: string; exitCode?: number | null; toolCallId?: string };
 
 class AcpSession implements HarnessSession {
   readonly harnessId: HarnessId;
@@ -975,6 +977,8 @@ class AcpSession implements HarnessSession {
   readonly #taskTools = new Map<string, acp.ToolCallUpdate>();
   readonly #taskEnds = new Set<string>();
   readonly #v2Terminals = new Map<string, V2Terminal>();
+  readonly #v2BackgroundKinds = new Map<string, 'terminal' | 'tool_call'>();
+  readonly #v2StoppedTasks = new Set<string>();
   /** Finished background tasks whose wake-up cycle has not reported its result yet, and when the last one changed. */
   #pendingWakes = 0;
   #wakeAt = 0;
@@ -1017,7 +1021,7 @@ class AcpSession implements HarnessSession {
     this.#readOnlyWorkBuddy = !!options.input.discussion && options.profile.kind === 'workbuddy';
     this.#commands = commands;
     this.capabilities = capabilitiesOf(process_.initialized.agentCapabilities, catalogs, options.profile);
-    if (record(record(process_.initialized._meta).steering).supported === true) this.steer = input => this.#steer(input);
+    if (process_.protocolVersion === 2 || record(record(process_.initialized._meta).steering).supported === true) this.steer = input => this.#steer(input);
     this.#titlePending = options.input.kind === 'create' && !!options.profile.titleCommand;
     this.#state = {
       nativeRef: nativeSessionRefSchema.parse({ harnessId: this.harnessId, nativeSessionId: sessionId, formatVersion: 1 }),
@@ -1172,8 +1176,19 @@ class AcpSession implements HarnessSession {
   async stopBackgroundTask(id: string): Promise<HarnessResult<{ stopped: boolean }>> {
     const task = this.#taskDetails.get(id);
     if (!task) return failed('invalidRequest', 'Unknown background task');
-    try { return { ok: true, value: await request(this.#process, '_session/async_task/stop', { sessionId: this.#sessionId, asyncTaskId: id }) }; }
-    catch (cause) { return { ok: false, error: toError(cause, 'Unable to stop background task') }; }
+    try {
+      const kind = this.#v2BackgroundKinds.get(id);
+      if (this.#process.protocolVersion === 2 && kind) {
+        this.#v2StoppedTasks.add(id);
+        await request(this.#process, kind === 'terminal' ? 'terminal/cancel' : 'tool_call/cancel',
+          kind === 'terminal' ? { sessionId: task.sessionId, terminalId: id } : { sessionId: task.sessionId, toolCallId: id });
+        return { ok: true, value: { stopped: true } };
+      }
+      return { ok: true, value: await request(this.#process, '_session/async_task/stop', { sessionId: this.#sessionId, asyncTaskId: id }) };
+    } catch (cause) {
+      this.#v2StoppedTasks.delete(id);
+      return { ok: false, error: toError(cause, 'Unable to stop background task') };
+    }
   }
 
   async readSnapshot(): Promise<HarnessResult<{ turns: HostTurnSnapshot[]; state: HarnessSessionState }>> {
@@ -1212,10 +1227,34 @@ class AcpSession implements HarnessSession {
     } catch (cause) { return { ok: false, error: toError(cause, '无法创建原生会话分支') }; }
   }
 
+  #v2ReadyToFinish(active: ActiveTurn): boolean {
+    if (!active.v2Idle || !active.v2MessageId || (active.v2SteerPending ?? 0) > 0) return false;
+    const seen = active.v2SeenMessages;
+    if (!seen?.has(active.v2MessageId)) return false;
+    for (const id of active.v2ExpectedIds ?? []) if (!seen.has(id)) return false;
+    return true;
+  }
+
   async #steer(input: HostInput[]): Promise<HarnessResult<{ accepted: true }>> {
-    if (!this.#active || this.#fault) return failed('invalidState', '当前没有可插入的原生轮次');
+    const active = this.#active;
+    if (!active || this.#fault) return failed('invalidState', '当前没有可插入的原生轮次');
+    const prompt = blocksOf(input, this.#profile.kind === 'opencode' || this.#profile.kind === 'workbuddy');
+    // ACP v2 (claude-agent-acp 0.119+) steers a busy turn through `session/prompt`; adapters declaring `_meta.steering` keep `_session/steering`.
+    if (this.#process.protocolVersion === 2 && record(record(this.#process.initialized._meta).steering).supported !== true) {
+      active.v2SteerPending = (active.v2SteerPending ?? 0) + 1;
+      try {
+        const result = record(await request(this.#process, 'session/prompt', { sessionId: this.#sessionId, prompt }));
+        const messageId = text(result.messageId, 200);
+        if (messageId) (active.v2ExpectedIds ??= new Set()).add(messageId);
+        return { ok: true, value: { accepted: true } };
+      } catch (cause) { return { ok: false, error: toError(cause, '插入未被接收') }; }
+      finally {
+        active.v2SteerPending = Math.max(0, (active.v2SteerPending ?? 1) - 1);
+        if (this.#active === active && this.#v2ReadyToFinish(active)) this.#finishV2(active, active.v2Idle!);
+      }
+    }
     try {
-      const result = record(await request(this.#process, '_session/steering', { sessionId: this.#sessionId, prompt: blocksOf(input, this.#profile.kind === 'opencode' || this.#profile.kind === 'workbuddy') }));
+      const result = record(await request(this.#process, '_session/steering', { sessionId: this.#sessionId, prompt }));
       // A definite refusal: nothing reached the native turn, so the caller may send it again.
       if (result.outcome !== 'injected') return failed('invalidState', '原生轮次已结束，插入未被接收');
       return { ok: true, value: { accepted: true } };
@@ -1428,7 +1467,7 @@ class AcpSession implements HarnessSession {
         if (this.#process.protocolVersion === 1) this.#finishPrompt(active, response);
         else {
           active.v2MessageId = text(record(response).messageId, 200);
-          if (active.v2MessageId && active.v2SeenMessages?.has(active.v2MessageId) && active.v2Idle) this.#finishV2(active, active.v2Idle);
+          if (this.#v2ReadyToFinish(active)) this.#finishV2(active, active.v2Idle!);
         }
       }, cause => {
         const failure = toError(cause, 'Turn failed', this.#profile.kind === 'workbuddy' && !this.#state.effectiveModel?.id.startsWith('dsh~'));
@@ -1525,6 +1564,7 @@ class AcpSession implements HarnessSession {
       const key = `${notification.sessionId}\0${terminalId}`;
       const terminal = this.#v2Terminals.get(key) ?? { decoder: new StringDecoder('utf8'), output: '' };
       this.#v2Terminals.set(key, terminal);
+      if (update.sessionUpdate === 'terminal_update' && typeof update.command === 'string' && update.command) terminal.command = update.command;
       if (update.sessionUpdate === 'terminal_update' && 'output' in update) {
         terminal.decoder = new StringDecoder('utf8'); terminal.output = '';
         const data = record(update.output).data;
@@ -1535,6 +1575,12 @@ class AcpSession implements HarnessSession {
         if (update.exitStatus !== null) terminal.output += terminal.decoder.end();
       }
       terminal.output = truncate(terminal.output, limitsOf(this.#profile).toolOutputChars + 1).text;
+      if (this.#backgroundTasks.has(terminalId)) {
+        const previous = this.#taskDetails.get(terminalId);
+        if (previous && previous.sessionId === notification.sessionId) {
+          this.#publishTask({ ...previous, ...(terminal.command ? { name: terminal.command, command: terminal.command } : {}), output: terminal.output, ...(terminal.exitCode !== undefined && terminal.exitCode !== null ? { exitCode: terminal.exitCode } : {}) });
+        }
+      }
       const synthetic = makeUpdate(terminal);
       return synthetic ? [synthetic] : [];
     }
@@ -1561,6 +1607,50 @@ class AcpSession implements HarnessSession {
   #notify(notification: acp.SessionNotification): void {
     for (const event of this.#terminalEvents(notification)) this.#notifyEvent(event);
   }
+  #syncV2Background(sessionId: string, update: Record<string, unknown>): void {
+    if (!Array.isArray(update.background)) return;
+    const activeIds = new Set<string>();
+    for (const raw of update.background) {
+      const item = record(raw);
+      const kind = item.type === 'terminal' ? 'terminal' : item.type === 'tool_call' ? 'tool_call' : undefined;
+      const id = kind === 'terminal' ? text(item.terminalId, 200) : kind === 'tool_call' ? text(item.toolCallId, 200) : undefined;
+      if (!kind || !id) continue;
+      activeIds.add(id);
+      const isNew = !this.#backgroundTasks.has(id);
+      this.#backgroundTasks.add(id);
+      this.#v2BackgroundKinds.set(id, kind);
+      const terminal = kind === 'terminal' ? this.#v2Terminals.get(`${sessionId}\0${id}`) : undefined;
+      const toolCallId = kind === 'tool_call' ? id : terminal?.toolCallId ?? id;
+      const call = this.#taskTools.get(`${sessionId}\0${toolCallId}`);
+      if (isNew || !this.#taskDetails.has(id)) {
+        const name = terminal?.command ?? commandOf(call?.rawInput) ?? text(call?.title, 200) ?? id;
+        this.#publishTask({
+          id, sessionId, name, status: 'running', toolCallId,
+          ...(terminal?.command ? { command: terminal.command } : {}),
+          ...(terminal?.output ? { output: terminal.output } : {}),
+        }, call);
+      }
+    }
+    for (const [id, kind] of [...this.#v2BackgroundKinds.entries()]) {
+      const existing = this.#taskDetails.get(id);
+      if (!existing || existing.sessionId !== sessionId || activeIds.has(id)) continue;
+      this.#v2BackgroundKinds.delete(id);
+      const removed = this.#backgroundTasks.delete(id);
+      const stopped = this.#v2StoppedTasks.delete(id);
+      if (removed && !stopped && this.#profile.continuationEnd) { this.#pendingWakes++; this.#wakeAt = Date.now(); }
+      const terminal = kind === 'terminal' ? this.#v2Terminals.get(`${sessionId}\0${id}`) : undefined;
+      const call = existing.toolCallId ? this.#taskTools.get(`${sessionId}\0${existing.toolCallId}`) : undefined;
+      const exitCode = terminal?.exitCode !== undefined && terminal.exitCode !== null ? terminal.exitCode : exitCodeOf(call?.rawOutput);
+      const status = stopped ? 'stopped' : (exitCode !== undefined && exitCode !== 0 ? 'failed' : 'completed');
+      this.#publishTask({
+        ...existing, status,
+        ...(terminal?.command ? { command: terminal.command } : {}),
+        ...(terminal?.output ? { output: terminal.output } : {}),
+        ...(exitCode !== undefined ? { exitCode } : {}),
+      }, call);
+    }
+  }
+
   #notifyEvent(notification: acp.SessionNotification): void {
     if (this.#fault) return;
     const failure = sessionFailure(notification.update._meta);
@@ -1568,28 +1658,32 @@ class AcpSession implements HarnessSession {
       this.#faulted(error('processExited', failure.title, true));
       return;
     }
-    if (this.#process.protocolVersion === 2 && notification.sessionId === this.#sessionId) {
-      const update = record(notification.update), active = this.#active;
-      const title = this.#v2Title;
-      if (title && (update.sessionUpdate === 'user_message' || update.sessionUpdate === 'user_message_chunk') && typeof update.messageId === 'string') { title.seen.add(update.messageId); title.idle = false; return; }
-      if (title && update.sessionUpdate === 'state_update' && update.state === 'idle' && title.seen.size) {
-        title.idle = true;
-        if (title.id && title.seen.has(title.id)) title.done.resolve();
-        return;
-      }
-      if (update.sessionUpdate === 'config_option_update') {
-        this.#configChanged(v2Options(update.configOptions));
-        return;
-      }
-      if (active && (update.sessionUpdate === 'user_message' || update.sessionUpdate === 'user_message_chunk') && typeof update.messageId === 'string') {
-        (active.v2SeenMessages ??= new Set()).add(update.messageId);
-        active.v2Idle = undefined;
-        return;
-      }
-      if (active && update.sessionUpdate === 'state_update' && update.state === 'idle' && active.v2SeenMessages?.size) {
-        active.v2Idle = update;
-        if (active.v2MessageId && active.v2SeenMessages.has(active.v2MessageId)) this.#finishV2(active, active.v2Idle);
-        return;
+    if (this.#process.protocolVersion === 2) {
+      const update = record(notification.update);
+      if (update.sessionUpdate === 'state_update') this.#syncV2Background(notification.sessionId, update);
+      if (notification.sessionId === this.#sessionId) {
+        const active = this.#active;
+        const title = this.#v2Title;
+        if (title && (update.sessionUpdate === 'user_message' || update.sessionUpdate === 'user_message_chunk') && typeof update.messageId === 'string') { title.seen.add(update.messageId); title.idle = false; return; }
+        if (title && update.sessionUpdate === 'state_update' && update.state === 'idle' && title.seen.size) {
+          title.idle = true;
+          if (title.id && title.seen.has(title.id)) title.done.resolve();
+          return;
+        }
+        if (update.sessionUpdate === 'config_option_update') {
+          this.#configChanged(v2Options(update.configOptions));
+          return;
+        }
+        if (active && (update.sessionUpdate === 'user_message' || update.sessionUpdate === 'user_message_chunk') && typeof update.messageId === 'string') {
+          (active.v2SeenMessages ??= new Set()).add(update.messageId);
+          active.v2Idle = undefined;
+          return;
+        }
+        if (active && update.sessionUpdate === 'state_update' && update.state === 'idle' && active.v2SeenMessages?.size) {
+          active.v2Idle = update;
+          if (this.#v2ReadyToFinish(active)) this.#finishV2(active, active.v2Idle);
+          return;
+        }
       }
     }
     if (!this.#trackTask(notification.sessionId, notification.update) && !this.#routeSubagent(notification.sessionId, notification.update)) this.#update(notification.update);
@@ -1637,7 +1731,7 @@ class AcpSession implements HarnessSession {
     const details = { ...task, ...(command ? { command } : {}), ...(body !== undefined ? { output: body } : {}),
       ...(exitCodeOf(call?.rawOutput) !== undefined ? { exitCode: exitCodeOf(call?.rawOutput)! } : {}) };
     this.#taskDetails.set(task.id, details);
-    if (task.status === 'completed' && task.toolCallId && !task.outputFilePath && call?.status !== 'completed' && call?.status !== 'failed') {
+    if (task.status === 'completed' && task.toolCallId && !task.outputFilePath && details.exitCode === undefined && call && call.status !== 'completed' && call.status !== 'failed') {
       // Codex publishes the task end before the completed command's output/exit metadata.
       this.#taskEnds.add(task.id);
       return;
@@ -1845,7 +1939,7 @@ class AcpSession implements HarnessSession {
         return;
       }
       case 'plan': case 'plan_update': {
-        const plan = update.sessionUpdate === 'plan' ? update.entries : update.plan.type === 'items' ? update.plan.entries : update.plan.type === 'markdown' ? update.plan.content : update.plan.uri;
+        const plan = update.sessionUpdate === 'plan' ? update.entries : update.plan.type === 'items' ? update.plan.entries : update.plan.type === 'markdown' ? update.plan.content : ((update.plan as { uri?: string }).uri ?? '');
         const item: HostItem = Array.isArray(plan) ? { type: 'toolExecution', itemId: newItemId(), toolName: 'todo_write', arguments: jsonOf({ todos: plan }) }
           : { type: 'toolExecution', itemId: newItemId(), toolName: 'Todo', arguments: jsonOf(plan) };
         this.#emit({ type: 'item.started', turnId, item });

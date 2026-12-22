@@ -18,15 +18,17 @@ const percentages = quota => quota.windows.map(window => window.usedPercent);
 
 async function rateLimitUpdates(tokenUsage, rateLimitInfo) {
   const source = await readFile('dist/claude-agent-acp.mjs', 'utf8');
-  const start = source.indexOf('          case "rate_limit_event": {');
-  const end = source.indexOf('          case "conversation_reset": {', start);
-  assert.ok(start >= 0 && end > start, '构建后的 Claude 额度事件分支必须存在');
+  const start = source.indexOf('      case "rate_limit_event":\n');
+  const end = source.indexOf('      case "system":', start);
+  assert.ok(start >= 0 && end > start, '构建后的 Claude v2 额度事件分支必须存在');
   const updates = [];
-  const handler = runInNewContext(`(async function(message, lastAssistantTotalUsage) { switch (message.type) { ${source.slice(start, end)} } })`, {
-    params: { sessionId: 's1' }, session: { contextWindowSize: 200000 }, attachUsageModel: update => update,
-    sendUpdate: async ({ update }) => updates.push(update),
-  });
-  await handler({ type: 'rate_limit_event', rate_limit_info: rateLimitInfo }, tokenUsage);
+  const handler = runInNewContext(`(function(message) { switch (message.type) { ${source.slice(start, end)} } })`);
+  handler.call({
+    lastTotal: tokenUsage,
+    contextWindow: 200000,
+    idleCompaction: { noteRateLimit() {} },
+    sendUsage: update => updates.push(update),
+  }, { type: 'rate_limit_event', rate_limit_info: rateLimitInfo });
   return updates;
 }
 
