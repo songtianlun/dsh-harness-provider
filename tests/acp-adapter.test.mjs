@@ -1558,37 +1558,103 @@ test('未声明 steering 能力的 ACP 适配器不暴露 steer，避免 Pi 等 
   } finally { await adapter.close(); await f.close(); }
 });
 
-test('ACP v2 标准子代理通过 subagent_update 与 session_message 汇报角色、委派任务和结束状态', { timeout: 10000 }, async () => {
+test('Codex v2 自定义权限档在普通和讨论目录中可读取，切换和恢复使用原始 ID', { timeout: 10000 }, async t => {
+  const cwd = await mkdtemp(join(tmpdir(), 'acp-v2-profiles-'));
+  const peer = `
+import { createInterface } from 'node:readline';
+const send = message => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\\n');
+const profile = 'permission-profile:' + '项目审核'.repeat(30);
+const modes = [{ value: 'read-only', name: '只读' }, { value: profile, name: '审核' }];
+const configOptions = currentValue => [{ configId: 'mode', category: 'mode', name: '权限', type: 'select', currentValue,
+  options: process.env.DSH_DISCUSSION_READ_ONLY ? modes : modes.map((entry, i) => ({ groupId: 'g' + i, name: entry.name, options: [entry] })) }];
+createInterface({ input: process.stdin }).on('line', line => {
+  const { id, method, params } = JSON.parse(line);
+  if (method === 'initialize') return send({ id, result: { protocolVersion: 2, info: { name: 'codex-peer', version: '2.17.0' }, capabilities: {}, authMethods: [] } });
+  if (method === 'session/new') return send({ id, result: { sessionId: 'profiles', configOptions: configOptions('read-only'), availableCommands: [] } });
+  if (method === 'session/resume') return send({ id, result: { configOptions: configOptions(profile), availableCommands: [] } });
+  if (method === 'session/set_config_option' && params.configId === 'mode' && modes.some(entry => entry.value === params.value))
+    return send({ id, result: { configOptions: configOptions(params.value) } });
+  if (method === 'session/close') return send({ id, result: {} });
+  send({ id, error: { code: -32602, message: '未知权限档' } });
+});`;
+  const adapter = new AcpAdapter({ profile: { harnessId: 'codex', protocolVersion: 2, spawn: env => ({ command: process.execPath, args: ['--input-type=module', '-e', peer], env }) }, environment: process.env });
+  t.after(async () => { await adapter.close(); await rm(cwd, { recursive: true, force: true }); });
+  const session = value(await adapter.open({ kind: 'create', cwd }));
+  const modes = session.inspect().permissionModes;
+  assert.equal(modes.defaultModeId, 'read-only');
+  const id = modes.modes.find(mode => mode.label === '审核').id;
+  assert.match(id, /^[A-Za-z0-9._~-]{1,128}$/);
+  value(await session.execute({ type: 'permissionMode.select', permissionModeId: id }));
+  assert.equal(session.initialState.effectivePermissionModeId, id);
+  const nativeRef = session.initialState.nativeRef;
+  await session.close();
+  const resumed = value(await adapter.open({ kind: 'resume', cwd, nativeRef }));
+  assert.equal(resumed.initialState.effectivePermissionModeId, id);
+  value(await resumed.execute({ type: 'permissionMode.select', permissionModeId: 'read-only' }));
+  assert.equal(resumed.initialState.effectivePermissionModeId, 'read-only');
+  await resumed.close();
+  const discussion = value(await adapter.open({ kind: 'create', cwd, discussion: true }));
+  assert.equal(discussion.initialState.effectivePermissionModeId, 'read-only');
+  assert.equal(discussion.inspect().permissionModes.modes[1].id, id);
+});
+
+for (const scenario of ['委派', '角色晚到', '父代理追问', '嵌套回信', '再次运行', '再次失败', '恢复多轮']) test('ACP v2 标准子代理 ' + scenario, { timeout: 10000 }, async () => {
   const root = await mkdtemp(join(tmpdir(), 'acp-v2-subagent-'));
   const peer = `
 import { createInterface } from 'node:readline';
 const send = message => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\\n');
 const update = (sessionId, value) => send({ method: 'session/update', params: { sessionId, update: value } });
+const scenario = ${JSON.stringify(scenario)};
+const state = (state, stopReason) => update('root-v2', { sessionUpdate: 'subagent_update', sessionId: 'child-v2', state: { state, stopReason } });
+const children = () => {
+  update('root-v2', { sessionUpdate: 'subagent_update', sessionId: 'child-v2', title: 'explorer', description: scenario === '角色晚到' ? undefined : 'explorer', capabilities: {} });
+  update('root-v2', { sessionUpdate: 'session_message', messageId: 'sm-1', senderSessionId: 'root-v2', recipientSessionId: 'child-v2', content: [{ type: 'text', text: 'Inspect protocol v2' }] });
+  update('child-v2', { sessionUpdate: 'agent_message_chunk', messageId: 'ca-1', content: { type: 'text', text: 'checking' } });
+  if (scenario === '角色晚到') update('root-v2', { sessionUpdate: 'subagent_update', sessionId: 'child-v2', description: 'explorer' });
+  if (scenario === '父代理追问') update('root-v2', { sessionUpdate: 'session_message', messageId: 'sm-2', senderSessionId: 'root-v2', recipientSessionId: 'child-v2', content: [{ type: 'text', text: '进展如何？' }] });
+  if (scenario === '嵌套回信') {
+    update('child-v2', { sessionUpdate: 'subagent_update', sessionId: 'grand', capabilities: {} });
+    update('child-v2', { sessionUpdate: 'session_message', messageId: 'sm-2', senderSessionId: 'child-v2', recipientSessionId: 'grand', content: [{ type: 'text', text: 'Check replay' }] });
+    update('child-v2', { sessionUpdate: 'session_message', messageId: 'sm-3', senderSessionId: 'grand', recipientSessionId: 'child-v2', content: [{ type: 'text', text: '已检查' }] });
+  }
+  state('idle', 'end_turn');
+  if (scenario.startsWith('再次')) state('running');
+  if (scenario === '再次失败' || scenario === '恢复多轮') state('idle', 'error');
+};
 createInterface({ input: process.stdin }).on('line', line => {
   const { id, method, params } = JSON.parse(line);
   if (method === 'initialize') return send({ id, result: { protocolVersion: 2, info: { name: 'codex-peer', version: '2.17.0' }, capabilities: {}, authMethods: [] } });
   if (method === 'session/new') return send({ id, result: { sessionId: 'root-v2', configOptions: [], availableCommands: [] } });
+  if (method === 'session/resume') { children(); return send({ id, result: { configOptions: [], availableCommands: [] } }); }
   if (method === 'session/close') return send({ id, result: {} });
   if (method !== 'session/prompt') return;
   const messageId = 'u-1';
   update('root-v2', { sessionUpdate: 'user_message_chunk', messageId, content: params.prompt[0] });
   send({ id, result: { messageId } });
-  update('root-v2', { sessionUpdate: 'subagent_update', sessionId: 'child-v2', title: 'explorer', description: 'explorer', capabilities: {} });
-  update('root-v2', { sessionUpdate: 'session_message', messageId: 'sm-1', senderSessionId: 'root-v2', recipientSessionId: 'child-v2', content: [{ type: 'text', text: 'Inspect protocol v2' }] });
-  update('child-v2', { sessionUpdate: 'agent_message_chunk', messageId: 'ca-1', content: { type: 'text', text: 'checking' } });
-  update('root-v2', { sessionUpdate: 'subagent_update', sessionId: 'child-v2', state: { state: 'idle', stopReason: 'end_turn' } });
+  children();
   update('root-v2', { sessionUpdate: 'agent_message_chunk', messageId: 'a-1', content: { type: 'text', text: 'done' } });
   update('root-v2', { sessionUpdate: 'state_update', state: 'idle', stopReason: 'end_turn' });
 });`;
   const adapter = new AcpAdapter({ profile: { harnessId: 'codex', protocolVersion: 2, nativeSubagents: true, spawn: env => ({ command: process.execPath, args: ['--input-type=module', '-e', peer], env }) }, environment: process.env });
   try {
-    const session = value(await adapter.open({ kind: 'create', cwd: root }));
+    let session = value(await adapter.open({ kind: 'create', cwd: root }));
+    if (scenario === '恢复多轮') {
+      const nativeRef = session.initialState.nativeRef;
+      await session.close();
+      session = value(await adapter.open({ kind: 'resume', cwd: root, nativeRef }));
+      assert.equal(session.subagents()[0].status, 'failed');
+      return;
+    }
     const output = session.outputs[Symbol.asyncIterator]();
     value(await session.execute({ type: 'turn.start', turnId: 'host-v2-sub', input: [{ type: 'text', text: 'delegate' }] }));
     const completed = events(await until(output, 'turn.completed'), 'item.completed').map(event => event.snapshot.item);
     assert.deepEqual(completed.map(item => item.text), ['done']);
-    assert.deepEqual(untimed(session.subagents()), [{
-      id: 'child-v2', parentId: null, name: 'explorer', task: 'Inspect protocol v2', status: 'completed',
+    const [child, grand] = session.subagents();
+    if (scenario === '嵌套回信') assert.equal(grand.task, 'Check replay');
+    const status = scenario === '再次运行' ? 'running' : scenario === '再次失败' ? 'failed' : 'completed';
+    assert.equal(child.finishedAt === null, status === 'running');
+    assert.deepEqual(untimed([child]), [{
+      id: 'child-v2', parentId: null, name: 'explorer', task: 'Inspect protocol v2', status,
       entries: [{ kind: 'message', text: 'checking' }],
     }]);
     await session.close();

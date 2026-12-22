@@ -59,8 +59,18 @@ test('Codex upstream read-only is restored; discussion locks every mode and inhe
  const upstream=JSON.parse(runInNewContext(`${source.slice(startMode,endMode)}; JSON.stringify(AgentMode.ReadOnly);`));
  assert.equal(upstream.sandboxPolicy.type,'readOnly');
  assert.equal(upstream.sandboxMode,'read-only');
- const modes=JSON.parse(runInNewContext(`${source.slice(source.indexOf('// src/AirExtension.ts'),source.indexOf('// src/ContentChunks.ts'))}\n${source.slice(startMode,endMode)}; JSON.stringify(AgentMode.Agent.toSessionModeState(true,[AgentMode.ReadOnly,AgentMode.WorkspaceWrite,AgentMode.Agent,AgentMode.AgentFullAccess]));`));
- assert.equal(catalogsOf({modes}).permissionModes.modes.find(mode=>mode.id==='agent-full-access').dangerous,true);
+ for(const discussion of [false,true]){
+  const modes=JSON.parse(runInNewContext(`
+   ${patched.slice(patched.indexOf('// src/AirExtension.ts'),patched.indexOf('// src/ContentChunks.ts'))}
+   ${patched.slice(patched.indexOf('// src/AgentMode.ts'),patched.indexOf('// src/CodexAcpClient.ts'))}
+   const available=AgentMode.all({permissionProfiles:[{id:'example',allowed:true}]});
+   JSON.stringify(AgentMode.ReadOnly.toSessionModeState(true,available));
+  `,{process:{env:{DSH_DISCUSSION_READ_ONLY:discussion?'1':undefined}}}));
+  const catalog=catalogsOf({modes}).permissionModes;
+  assert.equal(catalog.defaultModeId,'read-only');
+  assert.equal(catalog.modes.find(mode=>mode.id==='agent-full-access').dangerous,true);
+  assert.match(catalog.modes.find(mode=>mode.label==='example').id,/^[A-Za-z0-9._~-]{1,128}$/);
+ }
  assert.equal(mode(source,true).sandboxPolicy.type,'workspaceWrite','other upstream modes remain writable');
  assert.equal(mode(source,true).permissionProfileId,'custom-profile');
  assert.equal(mode(patched,true).sandboxPolicy.type,'readOnly');

@@ -34,7 +34,8 @@ test('Codex ACP v2 协商版本 2 并校验缺失会话的 session/prompt 请求
   const initialized = await request(1, 'initialize', { protocolVersion: 2, info: { name: 'test', version: '1.0.0' }, capabilities: {} });
   assert.equal(initialized.result?.protocolVersion, 2);
   const missing = await request(2, 'session/prompt', { sessionId: 'missing', prompt: [{ type: 'text', text: 'hello' }] });
-  assert.ok(typeof missing.error?.code === 'number' && missing.error.code < 0);
+  assert.equal(missing.error?.code, -32002);
+  assert.equal(missing.error.data.sessionId, 'missing');
 });
 
 test('AcpAdapter 在 v2 模式下通过 session/prompt 插入运行中轮次，并等待插话答复后再收尾', { timeout: 10000 }, async t => {

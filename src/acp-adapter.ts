@@ -186,6 +186,7 @@ interface Catalogs {
   catalog: HarnessModelCatalog; permissionModes?: HarnessPermissionModeCatalog;
   modelConfigId?: string; thinkingConfigId?: string; modeConfigId?: string;
   currentModel?: string; currentRawModel?: string; currentThinking?: string; currentMode?: string;
+  rawModeIds: Map<string, string>;
   compoundModels?: CompoundModels;
   configOptions: Map<string, acp.SessionConfigOption>;
 }
@@ -206,6 +207,9 @@ type SelectOption = acp.SessionConfigOption & { type: 'select' };
 const isSelect = (option: acp.SessionConfigOption): option is SelectOption => option.type === 'select';
 const selectOptions = (option: acp.SessionConfigOption): acp.SessionConfigSelectOption[] =>
   isSelect(option) ? option.options.flatMap(entry => 'group' in entry ? entry.options : [entry]) : [];
+// Keep Codex's unbounded profile names in the session catalog and expose a stable, transport-safe ID.
+const permissionModeId = (raw: string) => harnessPermissionModeIdSchema.parse(raw.startsWith('permission-profile:')
+  ? 'permission-profile~' + createHash('sha256').update(raw).digest('base64url') : raw);
 /** Model, thought-level and mode selectors of the session; per-model effort support comes from the `models` extension. */
 export function catalogsOf(opened: Opened, additional: HarnessModelCatalog = { models: [], thinkingOptions: [] }, thinkingSelection?: string, splitModelEfforts = false, externalModelPrefix?: string, nativeModels?: NativeModels): Catalogs {
   const modelId = (value: string) => externalModelPrefix && value.startsWith(`${externalModelPrefix}dsh~`) ? value.slice(externalModelPrefix.length) : value;
@@ -215,6 +219,15 @@ export function catalogsOf(opened: Opened, additional: HarnessModelCatalog = { m
   const auxiliary = options.filter(option => option !== model && option !== thinking && option.category !== 'mode');
   const mode = options.filter(isSelect).find(option => option.category === 'mode');
   const modes = mode ? { currentModeId: mode.currentValue, availableModes: selectOptions(mode).map(option => ({ id: option.value, name: option.name, description: option.description, _meta: option._meta })) } : opened.modes;
+  const currentMode = modes && permissionModeId(modes.currentModeId);
+  const rawModeIds = new Map<string, string>();
+  const availableModes = modes?.availableModes.map(mode => {
+    const id = permissionModeId(mode.id);
+    if (rawModeIds.has(id) && rawModeIds.get(id) !== mode.id) throw new Error('权限模式标识冲突');
+    rawModeIds.set(id, mode.id);
+    return { id, label: mode.name, ...(text(mode.description) ? { description: text(mode.description)! } : {}),
+      ...((record(record(record(mode._meta).jetbrains).air).kind ?? record(mode._meta).kind) === 'full_access' ? { dangerous: true } : {}) };
+  });
   const rawModels = model ? selectOptions(model) : [];
   const rawModelValues = new Set(rawModels.map(option => option.value));
   const available = record(record(opened as unknown).models).availableModels as unknown[] ?? [];
@@ -305,13 +318,11 @@ export function catalogsOf(opened: Opened, additional: HarnessModelCatalog = { m
       configOptions: auxiliary.map(option => ({ id: option.id, label: option.name, ...(text(option.description, 256) ? { description: text(option.description, 256)! } : {}),
         currentValue: option.currentValue, ...(isSelect(option) ? { choices: selectOptions(option).map(entry => ({ value: entry.value, label: entry.name,
           ...(text(entry.description, 256) ? { description: text(entry.description, 256)! } : {}) })) } : {}) })) },
-    ...(modes ? { permissionModes: { modes: modes.availableModes.map(mode => ({ id: harnessPermissionModeIdSchema.parse(mode.id), label: mode.name,
-      ...(text(mode.description) ? { description: text(mode.description)! } : {}), ...((record(record(record(mode._meta).jetbrains).air).kind ?? record(mode._meta).kind) === 'full_access' ? { dangerous: true } : {}) })),
-      defaultModeId: harnessPermissionModeIdSchema.parse(modes.currentModeId) } } : {}),
+    rawModeIds, ...(availableModes && currentMode ? { currentMode, permissionModes: { modes: availableModes, defaultModeId: currentMode } } : {}),
     ...(model ? { modelConfigId: model.id, currentRawModel: model.currentValue, ...(currentModel ? { currentModel } : {}) } : {}),
     ...(thinking ? { thinkingConfigId: thinking.id } : {}), ...(currentThinking ? { currentThinking } : {}),
     ...(compoundModels ? { compoundModels } : {}),
-    ...(modes ? { currentMode: modes.currentModeId } : {}), ...(mode ? { modeConfigId: mode.id } : {}), configOptions: new Map(auxiliary.map(option => [option.id, option])),
+    ...(mode ? { modeConfigId: mode.id } : {}), configOptions: new Map(auxiliary.map(option => [option.id, option])),
   };
 }
 const capabilitiesOf = (agent: acp.AgentCapabilities | undefined, catalogs: Catalogs, profile: AcpProfile): HarnessSessionCapabilities => ({
@@ -842,12 +853,35 @@ export const SUBAGENT_LIMIT = 200, SUBAGENT_ENTRY_LIMIT = 300, SUBAGENT_OUTPUT_L
 type ToolEntry = Extract<HarnessSubagentEntry, { kind: 'tool' }>;
 /** One session's subagents, bounded: the oldest subagent, and a subagent's oldest entries, give way first. */
 class Subagents {
-  readonly #byId = new Map<string, HarnessSubagent>();
+  readonly #byId = new Map<string, HarnessSubagent & { description?: string }>();
   /** Merged tool call per `subagent\0toolCallId`, and the message id of each subagent's trailing text entry. */
   readonly #tools = new Map<string, { call: acp.ToolCallUpdate; entry: ToolEntry }>();
   readonly #messageIds = new Map<string, string | undefined>();
   has(id: string): boolean { return this.#byId.has(id); }
-  list(): HarnessSubagent[] { return [...this.#byId.values()].map(agent => ({ ...agent, entries: agent.entries.map(entry => ({ ...entry })) })); }
+  list(): HarnessSubagent[] { return [...this.#byId.values()].map(({ description, ...agent }) => ({ ...agent, task: agent.task ?? description ?? null, entries: agent.entries.map(entry => ({ ...entry })) })); }
+  delegate(id: string, sender: unknown, root: string, task: string): void {
+    const agent = this.#byId.get(id);
+    // Codex also delivers follow-up chat and nested agents' final answers as session_message.
+    if (!agent || agent.task || (sender != null && sender !== (agent.parentId ?? root))) return;
+    this.upsert(id, { task });
+  }
+  /** A replay can deliver consecutive turn outcomes without an intervening running state. */
+  updateV2(id: string, description: string | undefined, state: Record<string, unknown>): void {
+    const agent = this.#byId.get(id)!;
+    if (description) agent.description = description;
+    if (state.state === 'running' || state.state === 'requires_action') {
+      if (agent.status === 'running') return;
+      agent.status = 'running';
+      agent.finishedAt = null;
+      agent.startedAt = agent.updatedAt = stamp();
+      this.#messageIds.delete(id);
+    } else if (state.state === 'idle') {
+      const reason = state.stopReason;
+      const status = reason === 'cancelled' ? 'cancelled' : reason === 'error' || reason === 'refusal' ? 'failed'
+        : reason === 'end_turn' || reason === 'max_tokens' || reason === 'max_turn_requests' ? 'completed' : undefined;
+      if (status && agent.status !== status) this.#settleOne(agent, status);
+    }
+  }
   /** A first sighting starts the clock; a later one only refreshes what it is called and what it was asked to do. */
   upsert(id: string, fields: { name?: string | undefined; task?: string | undefined; parentId?: string | undefined }): void {
     const agent = this.#byId.get(id);
@@ -1390,19 +1424,21 @@ class AcpSession implements HarnessSession {
       if (this.#catalogs.currentMode !== modeId) throw new Error('WorkBuddy 未确认权限变更');
       return;
     }
+    const rawModeId = this.#catalogs.rawModeIds.get(modeId) ?? modeId;
     if (this.#process.protocolVersion === 2) {
       if (!this.#catalogs.modeConfigId) throw new Error('ACP v2 未提供权限模式配置');
-      await this.#setConfig(this.#catalogs.modeConfigId, modeId);
+      await this.#setConfig(this.#catalogs.modeConfigId, rawModeId);
       return;
     }
-    await request(this.#process, 'session/set_mode', { sessionId: this.#sessionId, modeId });
-    this.#modeChanged(modeId);
+    await request(this.#process, 'session/set_mode', { sessionId: this.#sessionId, modeId: rawModeId });
+    this.#modeChanged(rawModeId);
   }
-  #modeChanged(modeId: string): void {
-    if (this.#modes) this.#modes = { ...this.#modes, currentModeId: modeId };
+  #modeChanged(rawModeId: string): void {
+    const modeId = permissionModeId(rawModeId);
+    if (this.#modes) this.#modes = { ...this.#modes, currentModeId: rawModeId };
     this.#catalogs.currentMode = modeId;
-    if (this.#catalogs.permissionModes) this.#catalogs.permissionModes.defaultModeId = harnessPermissionModeIdSchema.parse(modeId);
-    this.#publish({ ...this.#state, effectivePermissionModeId: harnessPermissionModeIdSchema.parse(modeId) });
+    if (this.#catalogs.permissionModes) this.#catalogs.permissionModes.defaultModeId = modeId;
+    this.#publish({ ...this.#state, effectivePermissionModeId: modeId });
   }
   #resolveCompoundModel(model?: string, thinking?: string, strict = false): string | undefined {
     const compound = this.#catalogs.compoundModels;
@@ -1833,18 +1869,13 @@ class AcpSession implements HarnessSession {
       return true;
     }
     if (this.#process.protocolVersion === 2 && v2.sessionUpdate === 'subagent_update' && typeof v2.sessionId === 'string') {
-      this.#subagents.upsert(v2.sessionId, { name: text(v2.title, 200), task: text(v2.description, 4000), ...(sessionId !== this.#sessionId ? { parentId: sessionId } : {}) });
-      const state = record(v2.state);
-      if (state.state === 'idle') {
-        if (state.stopReason === 'cancelled') this.#subagents.finish(v2.sessionId, 'cancelled');
-        else if (state.stopReason === 'error' || state.stopReason === 'refusal') this.#subagents.finish(v2.sessionId, 'failed');
-        else if (state.stopReason === 'end_turn' || state.stopReason === 'max_tokens' || state.stopReason === 'max_turn_requests') this.#subagents.finish(v2.sessionId, 'completed');
-      }
+      this.#subagents.upsert(v2.sessionId, { name: text(v2.title, 200), ...(sessionId !== this.#sessionId ? { parentId: sessionId } : {}) });
+      this.#subagents.updateV2(v2.sessionId, text(v2.description, 4000), record(v2.state));
       return true;
     }
     if (this.#process.protocolVersion === 2 && v2.sessionUpdate === 'session_message' && typeof v2.recipientSessionId === 'string' && v2.recipientSessionId !== this.#sessionId) {
       const task = text(fullMessageText(v2.content), 4000);
-      if (task && this.#subagents.has(v2.recipientSessionId)) this.#subagents.upsert(v2.recipientSessionId, { task });
+      if (task) this.#subagents.delegate(v2.recipientSessionId, v2.senderSessionId, this.#sessionId, task);
       return true;
     }
     const lifecycle = update as unknown as SubagentLifecycle;
