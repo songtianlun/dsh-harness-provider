@@ -237,8 +237,11 @@ export type HostEvent =
   | { type: 'session.auth.changed'; authStatus: HarnessAuthStatus }
   | { type: 'session.account.changed'; account: HarnessAccountSnapshot }
   | { type: 'session.notice'; notice: HostItemOf<'notice'> }
-  /** The agent started writing between turns (a finished background task woke it); a `continuation` turn takes that output over. */
-  | { type: 'session.continued' }
+  /**
+   * The agent started writing between turns (a finished background task woke it), or (`request`) a background subagent asks
+   * the user something; a `continuation` turn takes that over.
+   */
+  | { type: 'session.continued'; reason?: 'request' }
   | { type: 'turn.started'; turnId: HostTurnId; nativeTurnRef?: NativeTurnRef }
   | { type: 'turn.completed'; turnId: HostTurnId; nativeTurnRef?: NativeTurnRef; outcome: TurnOutcome }
   | { type: 'item.started'; turnId: HostTurnId; item: HostItem }

@@ -643,6 +643,47 @@ test('后台任务结束后 Harness 自行续跑的输出进入跟进轮次：�
  }finally{await ctx.fiber.dispose();await rm(root,{recursive:true,force:true});}
 });
 
+test('后台子代理请求确认的续跑轮次：停止不关闭会话，没有输出也能正常收尾',{timeout:10000},async()=>{
+ const root=await mkdtemp(join(tmpdir(),'dsh-continuation-request-')),ctx=new Context();
+ const bindings=new Bindings(join(root,'bindings')),id=SessionId('continuation-request');
+ try{
+  for(const plugin of [Llm,Sessions,Projections,Prompt,Tools,Agents]) await ctx.plugin(plugin);
+  await ctx.plugin(Persistence,{root:join(root,'sessions'),compression:'none'});
+  let emit,closed=0;const running=[];
+  const until=async check=>{const deadline=Date.now()+5000;while(!check()){assert.ok(Date.now()<deadline,'等待超时：'+check);await new Promise(resolve=>setTimeout(resolve,5));}};
+  const nativeRef={harnessId:'claude-code',nativeSessionId:'native-request',formatVersion:1};
+  const adapter={async open(){
+   const channel=new HarnessOutputChannel();emit=event=>channel.emit({kind:'event',event});
+   return {ok:true,value:{initialState:{nativeRef},initialUsage:null,outputs:channel.outputs,
+    async execute(command){
+     const turnId=command.turnId;
+     if(command.type==='turn.cancel'){emit({type:'turn.completed',turnId,outcome:{status:'cancelled',reason:'Cancelled by user'}});return {ok:true,value:{cancellationRequested:true}};}
+     const nativeTurnRef={...nativeRef,nativeTurnKey:'prompt.1'};
+     emit({type:'turn.started',turnId,...(command.continuation?{}:{nativeTurnRef})});
+     if(command.continuation)running.push(turnId);else emit({type:'turn.completed',turnId,nativeTurnRef,outcome:{status:'succeeded'}});
+     return {ok:true,value:{turnId}};
+    },async close(){closed++;channel.end();}}};
+  }};
+  const runner=new DshRunner(ctx,bindings,{'claude-code':adapter});
+  ctx.on('agent/pre-step',async payload=>{await runner.run(payload,await bindings.read(id));return {kind:'enter',messages:[]};});
+  await ctx.plugin(Loop,{agents:[]});
+  await bindings.write({version:1,sessionId:id,harness:'claude-code',cwd:root,locked:true});
+  const {agent}=await ctx.agents.create({agentOptions:{provider:'fixture',model:'fixture'},sessionId:id,meta:{cwd:root}});
+  agent.followup(createUserMessage({content:[{type:'text',text:'go'}],source:{kind:'user'}}));await agent.whenIdle();
+  emit({type:'session.continued',reason:'request'});await until(()=>running.length===1);
+  agent.cancel({kind:'user'});await agent.whenIdle();
+  assert.equal(closed,0,'停止确认轮次不能关掉仍在运行的后台子代理');assert.ok(runner.live.has(id));
+  emit({type:'session.continued',reason:'request'});await until(()=>running.length===2);
+  emit({type:'turn.completed',turnId:running[1],outcome:{status:'succeeded'}});await agent.whenIdle();
+  const events=agent.session.snapshotEvents();
+  assert.deepEqual(events.filter(e=>e.type==='turn/end').map(e=>e.data.reason.kind).filter(kind=>kind==='completed').length,2);
+  assert.ok(events.some(e=>e.type==='user/message'&&JSON.stringify(e.data).includes('后台子代理需要你确认')));
+  assert.deepEqual((await bindings.read(id)).turns,[{turn:1,key:'prompt.1'}]);
+  assert.equal(closed,0);
+  validateStoredEvents(agent.session.header,structuredClone(events));
+ }finally{await ctx.fiber.dispose();await rm(root,{recursive:true,force:true});}
+});
+
 test('current-title instructions stay trusted on every Harness create/resume and absent in readonly discussions', {timeout:15000}, async()=>{
  const root=await mkdtemp(join(tmpdir(),'dsh-rename-instructions-')),ctx=new Context(),bindings=new Bindings(join(root,'bindings'));
  const bridge=new DelegationBridge(async()=>({})),logs=[],native={turns:0};

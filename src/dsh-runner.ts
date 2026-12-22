@@ -360,7 +360,7 @@ export class DshRunner {
         } else if (event.type === 'session.account.changed') this.accountChanged(binding.harness, event.account);
         // The adapter's turn is over, yet this turn's tool results may still be queued here: the notice waits for the step to end.
         else if (event.type === 'session.continued') {
-          if (this.ctx.agents.get(agent.id) === agent) agent.followup(createUserMessage({ source: { kind: 'dsh-harness-provider', form: 'notice', summary: CONTINUATION }, content: [{ type: 'text', text: '后台任务已结束，Harness 继续执行。' }] }));
+          if (this.ctx.agents.get(agent.id) === agent) agent.followup(createUserMessage({ source: { kind: 'dsh-harness-provider', form: 'notice', summary: CONTINUATION }, content: [{ type: 'text', text: event.reason === 'request' ? '后台子代理需要你确认后才能继续。' : '后台任务已结束，Harness 继续执行。' }] }));
         }
         else if (opened.held) opened.held.push(event.notice);
         else note(agent, event.notice);
@@ -399,7 +399,7 @@ export class DshRunner {
     const checks: Array<{ name: string; code: number | null }> = [];
     let before: Checkpoint | undefined;
     const checkpointId = randomUUID();
-    let submitted = false;
+    let submitted = false, completed = false;
     let cancelWork: Promise<void> | undefined;
     let interactionError: unknown;
     const questions = new Set<Promise<void>>();
@@ -435,7 +435,6 @@ export class DshRunner {
       signal.addEventListener('abort', cancel, { once: true });
       if (signal.aborted) cancel();
       unwrap(await starting);
-      let completed = false;
       // A request the Harness withdraws takes its popup with it; an answer it no longer awaits is no failure of the turn.
       const withdrawn = new Map<string, AbortController>();
       while (!completed) {
@@ -516,7 +515,8 @@ export class DshRunner {
       // A projection/storage/transport failure must not leave native tools running.
       if (binding.pending && !submitted) {
         delete binding.pending; delete binding.pendingCheckpoint; await this.saveBinding(binding);
-      } else if (binding.pending || discussion || continuation) {
+      // A stopped follow-up whose end the Harness confirmed leaves the background work it was about running.
+      } else if (binding.pending || discussion || (continuation && !completed)) {
         cancel();
         await cancelWork;
         try { await current.session.close(); } finally { this.live.delete(agent.id); }
