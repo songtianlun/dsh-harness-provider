@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { readFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
-import { HarnessQuotaCache } from '../dist/dsh.js';
+import { Context } from '@deepseek-ai/cordis';
+import Typert from '@deepseek-ai/dsh-typert-registry';
+import { apply as applyHost, Config, HarnessQuotaCache, HarnessService, inject } from '../dist/dsh.js';
 import { claudeProfile } from '../dist/acp-profiles.js';
 import { fetchReclaudeSeat, parseReclaudeSeat } from '../dist/native-quota.js';
 
@@ -214,4 +218,73 @@ test('WorkBuddy 首次未连接后可重新读取积分，并发轮询共用查�
   cache.invalidate();
   await drain();
   assert.equal(await cache.read(60_000), null);
+});
+
+async function quotaHost(root, plugin) {
+  const agent = { id: 's', status: 'idle', inbox: { nextTurn: [], nextStep: [] }, session: { header: { cwd: root }, snapshotEvents: () => [], requestHeader: () => undefined } };
+  const ctx = new Context();
+  await ctx.plugin(Typert);
+  ctx.provide('llm', { listProviders: () => [], listModels: async () => [], resolveModelInfo: async () => ({}), async *stream() {} });
+  ctx.provide('sessionController', { async resolveAgent() { return { agent }; }, async prompt() {}, async fork() {}, async selectModel() {}, updateQueue() {} });
+  ctx.provide('sessions', { async flush() {} }); ctx.provide('agents', { get: () => agent }); ctx.provide('userQuestions', {});
+  ctx.provide('attachments', { admitPromptContent: async content => content }); ctx.provide('fileUploads', {});
+  await ctx.plugin({ inject: ['llm', ...inject], apply: plugin });
+  return ctx;
+}
+
+test('AgentOne 重启后显示上次推送的额度，不把查询误报的 0% 当真；过期归零，换组织或无记录时不显示', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agentone-restart-'));
+  let account = 'tenant_a', probe = { plan: 'max', credits: { usedPercent: 0, periodType: 'five_hour', productUsage: [{ product: '7-day window', usagePercent: 0 }] } };
+  const adapter = { isInstalled: () => true, inspect: async () => ({ status: 'unavailable' }), inspectAccount: async () => probe, async close() {} };
+  const meta = { label: 'AgentOne', kind: 'claude-code' };
+  const start = async work => {
+    const ctx = await quotaHost(root, scope => { new HarnessService(scope, root, { aione: adapter, plain: adapter }, undefined, { aione: { ...meta, quotaAccount: async () => account }, plain: meta }); });
+    const h = ctx.harness;
+    const read = async harness => { await h.bindings.write({ version: 1, sessionId: 's', harness, cwd: root, locked: true }); return h.quota({ sessionId: 's' }); };
+    try { await work(h, read); } finally { await ctx.fiber.dispose(); }
+  };
+  const push = (h, five, resetsAt) => h.runner.accountChanged('aione', { credits: { usedPercent: five, periodType: 'five_hour', resetsAt, productUsage: [{ product: '7-day window', usagePercent: 2, resetsAt: '2099-01-02T00:00:00.000Z' }] } });
+  const settle = () => new Promise(resolve => setTimeout(resolve, 50));
+  try {
+    await start(async (h, read) => {
+      assert.equal(await read('aione'), null, '从未收到推送时不显示误报的 0%');
+      assert.deepEqual(percentages(await read('plain')), [0, 0], '其他 Harness 的 0% 照常显示');
+      push(h, 16, '2099-01-01T00:00:00.000Z'); await settle();
+      h.harnessQuota('aione').invalidate(); await settle();
+      assert.deepEqual(percentages(await read('aione')), [16, 2], '首轮结束后即显示推送值');
+    });
+    await start(async (h, read) => {
+      const quota = await read('aione');
+      assert.deepEqual(quota.windows.map(window => [window.id, window.usedPercent, window.resetsAt]),
+        [['five_hour', 16, '2099-01-01T00:00:00.000Z'], ['product:7-day window', 2, '2099-01-02T00:00:00.000Z']]);
+      assert.equal(quota.plan, 'max');
+      push(h, 90, '2000-01-01T00:00:00.000Z'); await settle();
+    });
+    await start(async (_h, read) => assert.deepEqual(percentages(await read('aione')), [0, 2], '停机期间已重置的窗口归零，另一窗口保留'));
+    account = 'tenant_b';
+    await start(async (_h, read) => assert.equal(await read('aione'), null, '不显示另一组织的额度'));
+    account = 'tenant_a'; probe = { credits: { usedPercent: 33, periodType: 'five_hour', resetsAt: '2099-01-01T00:00:00.000Z' } };
+    await start(async (_h, read) => assert.deepEqual(percentages(await read('aione')), [33], '查询带重置时间时以查询为准'));
+    probe = { credits: { usedPercent: 0, periodType: 'five_hour' } };
+    await writeFile(join(root, 'pushed-quotas.json'), '{broken');
+    await start(async (h, read) => { assert.equal(await read('aione'), null, '记录损坏按无记录处理');
+      push(h, 20, '2099-01-01T00:00:00.000Z'); await settle(); });
+    await start(async (_h, read) => assert.deepEqual(percentages(await read('aione')), [20], '损坏的记录会被新推送覆盖'));
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test('只有 aione 命令按其当前组织保存额度', { skip: process.platform === 'win32' }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agentone-wiring-')), previous = process.env.HOME;
+  process.env.HOME = root;
+  try {
+    const custom = (id, command) => ({ id, command, kind: 'claude-code' });
+    const ctx = await quotaHost(root, scope => applyHost(scope, Config({ root, customHarnesses: [custom('a', '/opt/bin/aione'), custom('b', 'reclaude')] })));
+    try {
+      assert.equal(await ctx.harness.metaOf('a').quotaAccount(), undefined, '读不到组织时不猜测');
+      await mkdir(join(root, '.local/share/agentone'), { recursive: true });
+      await writeFile(join(root, '.local/share/agentone/config.json'), JSON.stringify({ activeTenant: 'tenant_a' }));
+      assert.equal(await ctx.harness.metaOf('a').quotaAccount(), 'tenant_a');
+      assert.equal(ctx.harness.metaOf('b').quotaAccount, undefined);
+    } finally { await ctx.fiber.dispose(); }
+  } finally { if (previous === undefined) delete process.env.HOME; else process.env.HOME = previous; await rm(root, { recursive: true, force: true }); }
 });

@@ -45,7 +45,7 @@ import { DshRunner, linkedDirectories, linkedWorkspaces, unwrap } from './dsh-ru
 import { QueuedTurns } from './queued-turns.js';
 import { fetchNativeQuota, fetchReclaudeSeat, nativeQuotaRoute, parseAccountBalance, type NativeRoute, type Quota, type QuotaWindow } from './native-quota.js';
 import { findDuccLoginCredentials, findDuccCredentials, findDucxCredentials, fetchOneApiQuota, fetchOneApiModelMetadata, parseOneApiModelMetadata, type OneApiCredentials, type OneApiModelMetadata } from './oneapi-quota.js';
-import { reclaudeOrgId, resolveClaudeExecutable } from './claude-sdk.js';
+import { agentoneTenant, isAgentoneCommand, reclaudeOrgId, resolveClaudeExecutable } from './claude-sdk.js';
 import { address, contribution, quotaRequest, selectRequest, modelPick, modelRequest, modelsRequest, dispatchModelsRequest, thinkingRequest, permissionRequest, configRequest, linkRequest, directoriesRequest, secretAnswerRequest, answerDispatchRequest, pendingDispatchSchema, recoveryRequest, harnessesRequest, editRequest, SETTINGS_ENTRY, updateSettingsRequest } from './remote.js';
 import { DelegationBridge, renameRequest, directoryRequest } from './delegation.js';
 import { completionProjection } from './completion-projection.js';
@@ -155,6 +155,7 @@ export async function apply(ctx: Context, config: ReturnType<typeof Config> = Co
         dshModels, dshModelsEnabled: () => entry.dshModels, oneApiQuota };
       adapters[entry.id] = new AcpAdapter({ profile: entry.kind === 'codex' ? codexProfile(options) : claudeProfile(options), environment });
       metadata[entry.id] = { label: entry.label, kind: entry.kind, dshModels: entry.dshModels, oneApiQuota, seatQuota,
+        ...(entry.kind === 'claude-code' && isAgentoneCommand(entry.command) ? { quotaAccount: () => agentoneTenant() } : {}),
         ...(comateModels ? { modelMetadata: async (cwd: string) => parseOneApiModelMetadata({ success: true, data: await comateModels.models(entry.kind, cwd) }) } : {}) };
     }
     new HarnessService(scope, resolve(config.root ?? resolve(process.env.DSH_HOME ?? resolve(homedir(), '.dsh'), 'harness-plugin')), adapters, settings, metadata);
@@ -207,6 +208,11 @@ export interface ExternalHarnessMetadata {
   oneApiQuota?: { credentials(): Promise<OneApiCredentials | null> };
   /** reclaude's carpool seat window, fetched apart from the CLI's plan windows (its pushes never carry it). */
   seatQuota?(): Promise<QuotaWindow | null>;
+  /**
+   * Set when only session pushes carry the real usage: AgentOne answers a probe with 0% and no reset times whatever was used.
+   * Names the account a push belongs to, so the last one can stand in for that probe after a restart.
+   */
+  quotaAccount?(): Promise<string | undefined>;
   modelMetadata?(cwd: string): Promise<OneApiModelMetadata>;
 }
 const BUILTIN_HARNESS_METADATA: Record<BuiltinExternalHarness, ExternalHarnessMetadata> = {
@@ -417,7 +423,11 @@ export class HarnessService extends TypertRemoteService {
       for (const key of this.catalogs.keys()) if (key.startsWith(`${harness}\0`)) this.catalogs.delete(key);
       for (const [id, failure] of this.runner.limits) if (failure.harness === harness) this.runner.cancelLimit(id);
       this.harnessQuotas.get(harness)?.reset();
-    }, (harness, account) => this.harnessQuota(harness)?.supply(accountQuota(account, harness), this.kindOf(harness) === 'pi' || this.kindOf(harness) === 'codex'),
+    }, (harness, account) => {
+      const quota = accountQuota(account, harness);
+      this.harnessQuota(harness)?.supply(quota, this.kindOf(harness) === 'pi' || this.kindOf(harness) === 'codex');
+      void this.savePushedQuota(harness, quota).catch(() => {});
+    },
     harness => this.kindOf(harness),
     () => (['dsh', ...this.availableExternalHarnesses()] as const).filter(id => !settings().dispatchModels?.[id]?.disabled).map(id => ({ id, label: this.labelOf(id) })),
     id => this.labelOf(id));
@@ -2863,9 +2873,23 @@ export class HarnessService extends TypertRemoteService {
     const adapter = this.adapters[harness];
     if (!adapter?.inspectAccount) return undefined;
     let cache = this.harnessQuotas.get(harness);
-    if (!cache) this.harnessQuotas.set(harness, cache = new HarnessQuotaCache(() => adapter.inspectAccount!().then(account => isHarnessAccountSnapshot(account) ? accountQuota(account, harness) : account),
+    if (!cache) this.harnessQuotas.set(harness, cache = new HarnessQuotaCache(() => adapter.inspectAccount!().then(account => isHarnessAccountSnapshot(account) ? this.trustedQuota(harness, accountQuota(account, harness)) : account),
       undefined, this.metaOf(harness)?.seatQuota));
     return cache;
+  }
+
+  private async savePushedQuota(harness: Binding['harness'], quota: Quota): Promise<void> {
+    const account = await this.metaOf(harness)?.quotaAccount?.();
+    if (account && quota?.kind === 'windows') await this.bindings.savePushedQuota(harness, account, quota.windows);
+  }
+
+  /** A probe without reset times (see `quotaAccount`) gives way to the last pushed windows; with none, nothing is shown over a false 0%. */
+  private async trustedQuota(harness: Binding['harness'], quota: Quota): Promise<Quota> {
+    if (quota?.kind !== 'windows' || quota.windows.some(window => window.resetsAt)) return quota;
+    const account = await this.metaOf(harness)?.quotaAccount?.();
+    if (!account) return quota;
+    const saved = await this.bindings.readPushedQuota(harness, account);
+    return saved ? { ...quota, windows: quota.windows.map(window => saved.find(known => known.id === window.id) ?? window) } : null;
   }
 
   private cachedQuota(key: string, probe: () => Promise<Quota>): Promise<Quota> {

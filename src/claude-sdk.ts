@@ -180,6 +180,16 @@ export function reclaudeOrgId(executable: string, environment: NodeJS.ProcessEnv
   }));
 }
 
+export const isAgentoneCommand = (command: string): boolean => path.basename(command).replace(/\.exe$/iu, '').toLowerCase() === 'aione';
+
+/** The org AgentOne's CLI currently uses, which owns its quota; undefined when unknown. */
+export async function agentoneTenant(home = os.homedir()): Promise<string | undefined> {
+  try {
+    const tenant = (JSON.parse(await fs.promises.readFile(path.join(home, '.local/share/agentone/config.json'), 'utf8')) as { activeTenant?: unknown }).activeTenant;
+    return typeof tenant === 'string' && tenant ? tenant : undefined;
+  } catch { return undefined; }
+}
+
 /** A `#!/usr/bin/env node` entrypoint needs `node` on PATH, which a GUI-launched host rarely has. */
 export function withNodeOnPath(environment: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const key = Object.keys(environment).find(name => name.toLowerCase() === 'path') ?? 'PATH';

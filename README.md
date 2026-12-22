@@ -294,6 +294,8 @@ Antigravity 可执行文件通过启动环境变量配置：`AGY_BIN`（默认 `
 
 `oneApiQuota: true` 时，输入栏的额度入口显示该账户在 OneAPI 网关上的人民币余额，展开可查看余额明细（网关只提供一个剩余金额，全部计入“充值余额”）；展开底部显示来源。读取方式：`GET {ANTHROPIC_BASE_URL}/openapi/v3/user/quota?username=…`，请求头 `Authorization: Bearer <令牌>`。ducc 不在磁盘保存这里所需的用户名和令牌，只在启动 Claude Code 时注入进程环境（`BAIDU_CC_USERNAME`、`DUCC_AUTH_TOKEN`、`ANTHROPIC_BASE_URL`），因此插件从**正在运行的会话进程**的环境读取凭据（ducc 读其 Claude Code 引擎进程的 `BAIDU_CC_USERNAME`、`DUCC_AUTH_TOKEN`、`ANTHROPIC_BASE_URL`；ducx 读其 Codex 引擎进程的 `DUCX_USERNAME`、`ONEAPI_AUTH_TOKEN`，网关地址取该进程 Codex 主目录下 `config.toml` 中 `[model_providers.oneapi]` 的 `base_url`）；没有任何该 Harness 的会话在运行时读不到凭据，额度入口不显示数值（上次读到的余额在下次回合结束刷新后隐藏），不会显示 0。接口返回无限额（`is_unlimited`）时同样不显示。余额在回合结束后刷新，读取沿用外部 Harness 的额度缓存。
 
+`command` 为 `aione`（AgentOne，`claude-code` 底座）时，真实额度只随对话推送；不发消息的单独查询固定返回 0% 且没有重置时间。插件因此把最近一次推送的额度按 AgentOne 当前组织保存在状态目录的 `pushed-quotas.json`（只有百分比、重置时间和组织标识，不含凭据），重启后先显示该值，已过重置时间的窗口归零，下一次推送再更新。该组织还没有推送记录时不显示额度入口，完成一轮对话后出现。
+
 ID 为 `ducc`（Claude Code 底座）和 `ducx`（Codex 底座）的自定义 Harness，模型及派发默认模型的选择列表同步 Comate 对应设置页，并显示目录提供的计费倍率；此目录同步独立于 `oneApiQuota` 开关。Ducc 合并账号可用目录与内部 Stack，Ducx 从全量目录按 `support_codex` 和当前工作目录的外部模型权限过滤。目录查询携带仓库和嵌套仓库信息，按账号、目录及 Harness 缓存，使用 `catalogCacheSeconds`。新增模型使用原始 ID 交给相应适配器，终端的精简模型菜单不会限制 Harness 列表；已开启的 DSH 外部模型继续额外提供。
 
 上述同步需要本机已安装 Comate，并存在可确定的 Ducc／Ducx 登录账号。插件运行时读取本机 Comate 安装包的目录认证信息，不内置或保存密钥；安装包格式不兼容、未登录或目录请求失败时提示原因，已有会话继续使用原模型。

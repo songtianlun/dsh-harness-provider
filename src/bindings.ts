@@ -2,7 +2,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, writeFile, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
-import { flowRow, reportSchema } from './remote.js';
+import { flowRow, quotaWindowSchema, reportSchema } from './remote.js';
+import type { QuotaWindow } from './native-quota.js';
 import {
   EXTERNAL_HARNESS_ID_PATTERN, HARNESS_SELECTION_PATTERN, type BuiltinExternalHarness, type HarnessModelRef, type HarnessThinkingOptionId,
   nativeSessionRefSchema, harnessModelRefSchema, harnessThinkingOptionIdSchema, harnessPermissionModeIdSchema,
@@ -100,6 +101,8 @@ export type HarnessDefaults = { harness?: string } & Record<string, RememberedHa
 export const rememberedDefaults = (defaults: HarnessDefaults, harness: string): RememberedHarnessDefaults | undefined =>
   harness === 'harness' ? undefined : defaults[harness] as RememberedHarnessDefaults | undefined;
 
+const pushedQuotasSchema = z.record(z.string(), z.object({ account: z.string(), windows: z.array(quotaWindowSchema) }));
+
 /** One atomically replaced sidecar per DSH session; no credentials or transcript copies. */
 export class Bindings {
   private readonly locks = new Map<string, Promise<unknown>>();
@@ -169,6 +172,22 @@ export class Bindings {
   }
   async writeRemoved(ids: readonly string[]): Promise<void> {
     await this.save(join(this.root, 'removed-subagents.json'), [...ids]);
+  }
+  /** The windows a Harness's sessions last pushed for `account`; a damaged file reads as none, since the next push rewrites it. */
+  async readPushedQuota(harness: string, account: string): Promise<QuotaWindow[] | undefined> {
+    const saved = (await this.pushedQuotas())[harness];
+    return saved?.account === account ? saved.windows : undefined;
+  }
+  async savePushedQuota(harness: string, account: string, windows: readonly QuotaWindow[]): Promise<void> {
+    await this.serial('pushed-quotas', async () => {
+      const all = await this.pushedQuotas(), known = all[harness]?.account === account ? all[harness].windows : [];
+      all[harness] = { account, windows: [...known.filter(old => !windows.some(window => window.id === old.id)), ...windows] };
+      await this.save(join(this.root, 'pushed-quotas.json'), all);
+    });
+  }
+  private async pushedQuotas(): Promise<z.infer<typeof pushedQuotasSchema>> {
+    try { return pushedQuotasSchema.parse(JSON.parse(await readFile(join(this.root, 'pushed-quotas.json'), 'utf8'))); }
+    catch { return {}; }
   }
   async workflows() {
     try { return z.array(flowRow).parse(JSON.parse(await readFile(join(this.root, 'workflows.json'), 'utf8'))); }
