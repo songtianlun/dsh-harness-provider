@@ -1121,6 +1121,8 @@ test('replayed history keeps tool states and output, and only a turn that ends o
     // Claude Code records a stop as a user message of its own after the partial reply.
     { input: 'stopped', userId: 'h7', replyId: 'r7', reply: 'half an answer' },
     { input: '[Request interrupted by user]', userId: 'h8' },
+    // Claude's advisor, called beside a client tool, is dropped without a result and called again.
+    { input: 'dropped advisor', userId: 'h9', replyId: 'r9', reply: 'reviewed', updates: [{ sessionUpdate: 'tool_call', toolCallId: 'srvtoolu_1', title: 'advisor', name: 'advisor', kind: 'other', status: 'pending', rawInput: {} }] },
   ]));
   const ref = { harnessId: 'codex', nativeSessionId: 'native-session', formatVersion: 1 };
   const snapshotWith = async turnOutcomes => {
@@ -1138,6 +1140,7 @@ test('replayed history keeps tool states and output, and only a turn that ends o
       ['limit', 'failed', 'Usage limit reached'],
       ['silent', 'unknown', '原生记录没有该轮的回复'],
       ['stopped', 'cancelled', '原生记录显示该轮已被用户中断'],
+      ['dropped advisor', 'succeeded', null],
     ]);
     assert.deepEqual(turns[0].items[0], { item: { type: 'commandExecution', itemId: 't1', command: 'npm test', description: 'Run tests', output: 'ok 12', outputTruncated: false }, outcome: { status: 'succeeded' } });
     assert.equal(turns[2].items[0].item.output, 'exit 1');

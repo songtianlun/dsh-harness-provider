@@ -660,7 +660,8 @@ class Transcript {
       }
       const outcome: HostItemOutcome = call.status === 'completed' ? { status: 'succeeded' } : call.status === 'failed' ? { status: 'failed', error: error('nativeFailure', 'Tool failed') }
         : { status: 'cancelled', reason: '原生记录未显示该工具完成' };
-      if (call.status === 'completed' || call.status === 'failed') open.delete(update.toolCallId); else open.add(update.toolCallId);
+      // An API-run server tool (srvtoolu_) called beside a client tool never gets a result: Claude calls it again under a new id.
+      if (call.status === 'completed' || call.status === 'failed' || update.toolCallId.startsWith('srvtoolu_')) open.delete(update.toolCallId); else open.add(update.toolCallId);
       if (entry) { entry.call = call; entry.snapshot.item = item; entry.snapshot.outcome = outcome; }
       else { const snapshot = { item, outcome }; tools.set(update.toolCallId, { call, snapshot }); last.items.push(snapshot); }
       last.hasOutput = true;
