@@ -351,11 +351,11 @@ test('Codex 2 tool contract preserves terminal deltas, exit codes, search result
   const section = (start, end) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
   const upstream = runInNewContext([
     section('// src/CommandUtils.ts', '// src/AcpV2SessionUpdate.ts'),
-    section('// src/AirExtension.ts', '// src/permissions/metadata.ts'),
+    section('// src/AirExtension.ts', '// src/ContentChunks.ts'),
     section('// src/tool-calls/AcpToolCallRenderer.ts', '// src/ToolCallName.ts'),
     section('// src/ToolCallName.ts', '// src/tool-calls/reporters/SandboxPermissionReporter.ts'),
     section('// src/tool-calls/reporters/ToolStatus.ts', '// src/ContextCompactionMeta.ts'),
-    section('// src/tool-calls/ClientCapabilities.ts', '// src/tool-calls/reporters/PlanReviewReporter.ts'),
+    section('// src/tool-calls/ClientCapabilities.ts', '// src/tool-calls/reporters/CollabAgentReporter.ts'),
     '({ CommandReporter, AcpToolCallRenderer, ClientCapabilities })',
   ].join('\n'));
   const f = await fixture();
@@ -1556,4 +1556,41 @@ test('未声明 steering 能力的 ACP 适配器不暴露 steer，避免 Pi 等 
     const session = value(await adapter.open({ kind: 'create', cwd: f.root, permissionModeId: 'agent' }));
     assert.equal(session.steer, undefined);
   } finally { await adapter.close(); await f.close(); }
+});
+
+test('ACP v2 标准子代理通过 subagent_update 与 session_message 汇报角色、委派任务和结束状态', { timeout: 10000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'acp-v2-subagent-'));
+  const peer = `
+import { createInterface } from 'node:readline';
+const send = message => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\\n');
+const update = (sessionId, value) => send({ method: 'session/update', params: { sessionId, update: value } });
+createInterface({ input: process.stdin }).on('line', line => {
+  const { id, method, params } = JSON.parse(line);
+  if (method === 'initialize') return send({ id, result: { protocolVersion: 2, info: { name: 'codex-peer', version: '2.17.0' }, capabilities: {}, authMethods: [] } });
+  if (method === 'session/new') return send({ id, result: { sessionId: 'root-v2', configOptions: [], availableCommands: [] } });
+  if (method === 'session/close') return send({ id, result: {} });
+  if (method !== 'session/prompt') return;
+  const messageId = 'u-1';
+  update('root-v2', { sessionUpdate: 'user_message_chunk', messageId, content: params.prompt[0] });
+  send({ id, result: { messageId } });
+  update('root-v2', { sessionUpdate: 'subagent_update', sessionId: 'child-v2', title: 'explorer', description: 'explorer', capabilities: {} });
+  update('root-v2', { sessionUpdate: 'session_message', messageId: 'sm-1', senderSessionId: 'root-v2', recipientSessionId: 'child-v2', content: [{ type: 'text', text: 'Inspect protocol v2' }] });
+  update('child-v2', { sessionUpdate: 'agent_message_chunk', messageId: 'ca-1', content: { type: 'text', text: 'checking' } });
+  update('root-v2', { sessionUpdate: 'subagent_update', sessionId: 'child-v2', state: { state: 'idle', stopReason: 'end_turn' } });
+  update('root-v2', { sessionUpdate: 'agent_message_chunk', messageId: 'a-1', content: { type: 'text', text: 'done' } });
+  update('root-v2', { sessionUpdate: 'state_update', state: 'idle', stopReason: 'end_turn' });
+});`;
+  const adapter = new AcpAdapter({ profile: { harnessId: 'codex', protocolVersion: 2, nativeSubagents: true, spawn: env => ({ command: process.execPath, args: ['--input-type=module', '-e', peer], env }) }, environment: process.env });
+  try {
+    const session = value(await adapter.open({ kind: 'create', cwd: root }));
+    const output = session.outputs[Symbol.asyncIterator]();
+    value(await session.execute({ type: 'turn.start', turnId: 'host-v2-sub', input: [{ type: 'text', text: 'delegate' }] }));
+    const completed = events(await until(output, 'turn.completed'), 'item.completed').map(event => event.snapshot.item);
+    assert.deepEqual(completed.map(item => item.text), ['done']);
+    assert.deepEqual(untimed(session.subagents()), [{
+      id: 'child-v2', parentId: null, name: 'explorer', task: 'Inspect protocol v2', status: 'completed',
+      entries: [{ kind: 'message', text: 'checking' }],
+    }]);
+    await session.close();
+  } finally { await adapter.close(); await rm(root, { recursive: true, force: true }); }
 });

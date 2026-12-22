@@ -153,13 +153,16 @@ async function userInputHandler() {
   const timers = new Map();
   const handler = runInNewContext(`new (class { ${source.slice(start, end)} })()`, {
     AbortController, clientSupportsFormElicitation: () => true,
+    buildUserInputRequest: params => params,
+    userInputAnswers: response => response.answers,
+    subagentInteractionSignal: (_threadId, signal) => signal,
+    withSubagentUserAction: (_threadId, fn) => fn(),
+    AcpV2Connection: { of: () => null },
     methods: { client: { elicitation: { create: 'elicitation/create' } } }, logger: { error() {} },
     setTimeout(callback, ms) { const token = {}; timers.set(token, { callback, ms }); return token; },
     clearTimeout: token => timers.delete(token),
   });
   const request = Promise.withResolvers(), calls = [];
-  handler.buildUserInputRequest = params => params;
-  handler.convertUserInputResponse = response => response;
   handler.cancellationSignal = new AbortController().signal;
   handler.connection = { request(method, params, options) {
     assert.equal(method, 'elicitation/create'); calls.push({ params, signal: options?.cancellationSignal });
@@ -179,7 +182,7 @@ test('Codex omitted/null timers and blocking requests wait for the human answer'
     const scheduled = timers.size;
     const answer = { answers: { scope: { answers: ['all'] } } };
     request.resolve(answer);
-    assert.deepEqual(await result, answer);
+    assert.equal(JSON.stringify(await result), JSON.stringify(answer));
     assert.equal(scheduled, 0, JSON.stringify(params));
     assert.equal(calls[0].signal.aborted, false);
   }
@@ -206,5 +209,5 @@ test('Codex legacy explicit timers still expire, accept early answers, and respe
   const { handler, timers, request } = await userInputHandler();
   const result = handler.handleUserInput({ autoResolutionMs: 80 });
   const answer = { answers: { scope: { answers: ['early'] } } };
-  request.resolve(answer); assert.deepEqual(await result, answer); assert.equal(timers.size, 0);
+  request.resolve(answer); assert.equal(JSON.stringify(await result), JSON.stringify(answer)); assert.equal(timers.size, 0);
 });

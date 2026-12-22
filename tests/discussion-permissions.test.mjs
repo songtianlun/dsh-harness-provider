@@ -53,24 +53,37 @@ test('Codex upstream read-only is restored; discussion locks every mode and inhe
  const patched=discussionSandbox(source);
  const mode=(code,discussion)=>{
   const start=code.indexOf('var AgentMode = class '),end=code.indexOf('  static ReadOnly',start);
-  return JSON.parse(runInNewContext(`${code.slice(start,end)} }; JSON.stringify(new AgentMode('read-only','','','','on-request','user',{type:'workspaceWrite'},'workspace-write'));`,{process:{env:{DSH_DISCUSSION_READ_ONLY:discussion?'1':undefined}}}));
+  return JSON.parse(runInNewContext(`${code.slice(start,end)} }; JSON.stringify(new AgentMode('read-only','','','','on-request','user',{type:'workspaceWrite'},'workspace-write','custom-profile'));`,{process:{env:{DSH_DISCUSSION_READ_ONLY:discussion?'1':undefined}}}));
  };
  const startMode=source.indexOf('var AgentMode = class '),endMode=source.indexOf('// src/',startMode);
  const upstream=JSON.parse(runInNewContext(`${source.slice(startMode,endMode)}; JSON.stringify(AgentMode.ReadOnly);`));
  assert.equal(upstream.sandboxPolicy.type,'readOnly');
  assert.equal(upstream.sandboxMode,'read-only');
- const modes=JSON.parse(runInNewContext(`${source.slice(source.indexOf('// src/AirExtension.ts'),source.indexOf('// src/tool-calls/AcpToolCallRenderer.ts'))}\n${source.slice(startMode,endMode)}; JSON.stringify(AgentMode.Agent.toSessionModeState(true));`));
+ const modes=JSON.parse(runInNewContext(`${source.slice(source.indexOf('// src/AirExtension.ts'),source.indexOf('// src/ContentChunks.ts'))}\n${source.slice(startMode,endMode)}; JSON.stringify(AgentMode.Agent.toSessionModeState(true,[AgentMode.ReadOnly,AgentMode.WorkspaceWrite,AgentMode.Agent,AgentMode.AgentFullAccess]));`));
  assert.equal(catalogsOf({modes}).permissionModes.modes.find(mode=>mode.id==='agent-full-access').dangerous,true);
  assert.equal(mode(source,true).sandboxPolicy.type,'workspaceWrite','other upstream modes remain writable');
+ assert.equal(mode(source,true).permissionProfileId,'custom-profile');
  assert.equal(mode(patched,true).sandboxPolicy.type,'readOnly');
  assert.equal(mode(patched,true).sandboxMode,'read-only');
+ assert.equal(mode(patched,true).permissionProfileId,null);
  assert.equal(mode(patched,false).sandboxPolicy.type,'workspaceWrite');
+ assert.equal(mode(patched,false).permissionProfileId,'custom-profile');
  assert.throws(()=>discussionSandbox(patched),/seam changed/);
  const start=patched.indexOf('    if (process.env.DSH_DISCUSSION_READ_ONLY === "1") {',patched.indexOf('  async createSessionConfig'));
  const end=patched.indexOf('    if (mcpServers.length === 0)',start);
- const config=await runInNewContext(`(async function(){${patched.slice(start,end)}}).call({getConfigMcpServerNames:async()=>new Set(['inherited','project'])})`,{
-  process:{env:{DSH_DISCUSSION_READ_ONLY:'1'}},projectPath:'/workspace',configWithWorkspaceRoots:{features:{apps:true,multi_agent:true}},
+ const result=await runInNewContext(`(async function(){${patched.slice(start,end)}}).call({getConfigMcpServerNames:(effective,local)=>new Set([...Object.keys(effective.config.mcp_servers),...Object.keys(local)])})`,{
+  process:{env:{DSH_DISCUSSION_READ_ONLY:'1'}},
+  effectiveConfig:{config:{mcp_servers:{inherited:{}}}},
+  overrides:{mcp_servers:{project:{}}},
+  config2:{default_permissions:'writable-profile',features:{apps:true,multi_agent:true}},
+  metadata:{additionalDirectories:[],runtimeWorkspaceRoots:['/workspace'],defaultPermissionProfileId:'writable-profile'},
+  isJsonObject4:value=>typeof value==='object'&&value!==null&&!Array.isArray(value),
  });
+ const config=result.config;
+ assert.equal(result.defaultPermissionProfileId,':read-only');
+ assert.deepEqual([...result.skippedMcpServers],[]);
+ assert.equal('default_permissions' in config,false);
+ assert.equal(config.sandbox_mode,'read-only');assert.equal(config.approval_policy,'on-request');
  assert.equal(config.features.apps,false);assert.equal(config.features.multi_agent,false);
  for(const feature of ['hooks','plugins','computer_use','browser_use','browser_use_external','in_app_browser','in_app_local_automation','image_generation','code_mode_host','skill_mcp_dependency_install','workspace_dependencies'])assert.equal(config.features[feature],false,feature);
  assert.equal(config.mcp_servers.inherited.enabled,false);assert.equal(config.mcp_servers.project.enabled,false);

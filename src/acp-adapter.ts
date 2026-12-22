@@ -1842,6 +1842,11 @@ class AcpSession implements HarnessSession {
       }
       return true;
     }
+    if (this.#process.protocolVersion === 2 && v2.sessionUpdate === 'session_message' && typeof v2.recipientSessionId === 'string' && v2.recipientSessionId !== this.#sessionId) {
+      const task = text(fullMessageText(v2.content), 4000);
+      if (task && this.#subagents.has(v2.recipientSessionId)) this.#subagents.upsert(v2.recipientSessionId, { task });
+      return true;
+    }
     const lifecycle = update as unknown as SubagentLifecycle;
     if (lifecycle.sessionUpdate === 'subagent_spawned') {
       this.#subagents.upsert(lifecycle.subagentSessionId, { name: text(lifecycle.name, 200), task: text(lifecycle.task, 4000), ...(sessionId !== this.#sessionId ? { parentId: sessionId } : {}) });

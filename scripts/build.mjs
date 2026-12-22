@@ -17,18 +17,16 @@ const quietBypassNotice = {
   name: 'quiet-bypass-notice',
   setup(pluginBuild) {
     pluginBuild.onLoad({ filter: /codex-acp[\\/]dist[\\/]index\.js$/ }, async ({ path }) => {
-      // Codex posts the questions of request_user_input_async as a finished agent message (`delivery: "async"`) with no
-      // deltas, and codex-acp forwards agent text only from deltas, so the questions would never show.
       let source = discussionSandbox(await readFile(path, 'utf8'));
       const modelNameSeam = 'name: formatModelDisplayName(model.displayName),';
       const currentModelSeam = 'if (currentBaseModelId !== null && !availableModels.some((model) => model.id === currentBaseModelId)) {';
       if (source.split(modelNameSeam).length !== 2 || source.split(currentModelSeam).length !== 2) throw new Error('codex-acp Comate model options seam changed');
       source = source.replace(modelNameSeam, 'name: process.env.DSH_COMATE_MODELS ? model.displayName : formatModelDisplayName(model.displayName),')
         .replace(currentModelSeam, currentModelSeam.replace('if (', 'if (!process.env.DSH_COMATE_MODELS && '));
-      const modelsSeam = '    const listed = this.getGatewayListedModels();\n    return listed === null ? models : narrowToListedModels(models, listed);';
+      const modelsSeam = '  filterAvailableModels(models) {\n    const listed = this.getGatewayListedModels();';
       if (source.split(modelsSeam).length !== 2) throw new Error('codex-acp Comate model directory seam changed');
       source = source.replace(/^(#![^\n]*\n)?/, match => match + `import { comateCodexModels } from ${JSON.stringify(resolve('src/comate-models.ts'))};\n`).replace(modelsSeam,
-        '    models.splice(0, models.length, ...comateCodexModels(models, process.env.DSH_COMATE_MODELS));\n' + modelsSeam);
+        '  filterAvailableModels(models) {\n    models.splice(0, models.length, ...comateCodexModels(models, process.env.DSH_COMATE_MODELS));\n    const listed = this.getGatewayListedModels();');
       // Account quota rides on metadata alone: a zero size leaves the independent context reading untouched.
       const quotaSeam = '      case "account/rateLimits/updated":\n        this.handleRateLimitsUpdated(notification.params);\n        return null;';
       if (source.split(quotaSeam).length !== 2) throw new Error('codex-acp rate limits notification seam changed');
@@ -38,12 +36,10 @@ const quietBypassNotice = {
       const inputWait = '    if (params.autoResolutionMs === null) {';
       if (source.split(inputWait).length !== 2) throw new Error('codex-acp user input wait seam changed');
       source = source.replace(inputWait, '    if (params.isBlocking === true || params.autoResolutionMs == null) {');
-      const codexSpawnSeam = 'function startCodexConnection(codexPath, env, appServerStartupArgs = ["app-server"], options = {}) {\n  const spawnEnv = env ?? process.env;\n  let codex;\n  if (codexPath) {\n    codex = process.platform === "win32" ? (0, import_cross_spawn.default)(codexPath, appServerStartupArgs, { env: spawnEnv }) : spawn(codexPath, appServerStartupArgs, { env: spawnEnv });\n  } else {\n    const bundledCodexPath = require2.resolve("@openai/codex/bin/codex.js");\n    codex = spawn(process.execPath, [bundledCodexPath, ...appServerStartupArgs], { env: spawnEnv });\n  }';
+      const codexSpawnSeam = 'function startCodexConnection(codexPath, env, appServerStartupArgs = ["app-server"], options = {}) {\n  const codex = spawnCodexProcess(codexPath, appServerStartupArgs, env ?? process.env);';
       if (source.split(codexSpawnSeam).length !== 2) throw new Error('codex-acp spawn seam changed');
-      source = source.replace(codexSpawnSeam, 'function startCodexConnection(codexPath, env, appServerStartupArgs = ["app-server"], options = {}) {\n  const spawnEnv = { ...(env ?? process.env) };\n  let extraArgs = [];\n  if (spawnEnv.DSH_CODEX_EXTRA_ARGS) {\n    try { const parsed = JSON.parse(spawnEnv.DSH_CODEX_EXTRA_ARGS); if (Array.isArray(parsed)) extraArgs = parsed.map(String); } catch {}\n    delete spawnEnv.DSH_CODEX_EXTRA_ARGS;\n  }\n  const startupArgs = [...extraArgs, ...appServerStartupArgs];\n  let codex;\n  if (codexPath) {\n    codex = process.platform === "win32" ? (0, import_cross_spawn.default)(codexPath, startupArgs, { env: spawnEnv }) : spawn(codexPath, startupArgs, { env: spawnEnv });\n  } else {\n    const bundledCodexPath = require2.resolve("@openai/codex/bin/codex.js");\n    codex = spawn(process.execPath, [bundledCodexPath, ...startupArgs], { env: spawnEnv });\n  }');
-      const seam = '      case "agentMessage":\n        this.rememberAgentMessagePhase(event.item);\n        return null;\n      case "plan":\n        return await this.createCompletedPlanEvent(event.item);';
-      if (source.split(seam).length !== 2) throw new Error('codex-acp completed agent message seam changed');
-      return { contents: source.replace(seam, seam.replace('return null;', 'return event.item.delivery === "async" && event.item.text\n          ? createAgentTextMessageChunk(event.item.text, event.item.id, createMessagePhaseMeta(event.item.phase ?? null, this.sessionState.clientCapabilities.airClient)) : null;')), loader: 'js' };
+      source = source.replace(codexSpawnSeam, 'function startCodexConnection(codexPath, env, appServerStartupArgs = ["app-server"], options = {}) {\n  const spawnEnv = { ...(env ?? process.env) };\n  let extraArgs = [];\n  if (spawnEnv.DSH_CODEX_EXTRA_ARGS) {\n    try { const parsed = JSON.parse(spawnEnv.DSH_CODEX_EXTRA_ARGS); if (Array.isArray(parsed)) extraArgs = parsed.map(String); } catch {}\n    delete spawnEnv.DSH_CODEX_EXTRA_ARGS;\n  }\n  const codex = spawnCodexProcess(codexPath, [...extraArgs, ...appServerStartupArgs], spawnEnv);');
+      return { contents: source, loader: 'js' };
     });
     // Claude replays marker-only /rename as a user turn although the CLI handled it locally.
     pluginBuild.onLoad({ filter: /pi-acp[\\/]dist[\\/]index\.js$/ }, async ({ path }) => {

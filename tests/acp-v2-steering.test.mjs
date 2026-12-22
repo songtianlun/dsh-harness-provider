@@ -23,6 +23,20 @@ test('Claude ACP v2 协商版本 2 并通过标准 session/prompt 校验请求',
   assert.ok(typeof missing.error?.code === 'number' && missing.error.code < 0);
 });
 
+test('Codex ACP v2 协商版本 2 并校验缺失会话的 session/prompt 请求', { timeout: 15000 }, async t => {
+  const child = spawn(process.execPath, ['dist/codex-acp.mjs'], { stdio: ['pipe', 'pipe', 'ignore'], env: process.env });
+  t.after(() => child.kill());
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  const request = async (id, method, params) => {
+    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+    while (true) { const next = await lines.next(); assert.equal(next.done, false); const message = JSON.parse(next.value); if (message.id === id) return message; }
+  };
+  const initialized = await request(1, 'initialize', { protocolVersion: 2, info: { name: 'test', version: '1.0.0' }, capabilities: {} });
+  assert.equal(initialized.result?.protocolVersion, 2);
+  const missing = await request(2, 'session/prompt', { sessionId: 'missing', prompt: [{ type: 'text', text: 'hello' }] });
+  assert.ok(typeof missing.error?.code === 'number' && missing.error.code < 0);
+});
+
 test('AcpAdapter 在 v2 模式下通过 session/prompt 插入运行中轮次，并等待插话答复后再收尾', { timeout: 10000 }, async t => {
   const cwd = await mkdtemp(join(tmpdir(), 'acp-v2-steer-'));
   const peer = `
