@@ -1313,7 +1313,9 @@ class AcpSession implements HarnessSession {
       return { ok: true, value: { accepted: true } };
     }
     try {
-      const result = record(await request(this.#process, '_session/steering', { sessionId: this.#sessionId, prompt }));
+      // DSH requeues late messages. Otherwise pi-acp also starts a detached prompt for the same message.
+      const result = record(await request(this.#process, '_session/steering', { sessionId: this.#sessionId, prompt,
+        ...(this.#profile.kind === 'pi' ? { _meta: { steering: { idleBehavior: 'promptRequired' } } } : {}) }));
       // A definite refusal: nothing reached the native turn, so the caller may send it again.
       if (result.outcome !== 'injected') return failed('invalidState', '原生轮次已结束，插入未被接收');
       return { ok: true, value: { accepted: true } };

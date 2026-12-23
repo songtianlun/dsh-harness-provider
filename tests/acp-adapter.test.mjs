@@ -1549,7 +1549,7 @@ test('Antigravity 用量窗口保留分组并转换剩余比例', async () => {
   assert.equal(parse('login required'), null);
 });
 
-test('未声明 steering 能力的 ACP 适配器不暴露 steer，避免 Pi 等 Harness 在中途消息到达时触发未确认暂停', async () => {
+test('未声明 steering 能力的 ACP 适配器不暴露 steer，避免中途消息触发未确认暂停', async () => {
   const f = await fixture();
   const adapter = new AcpAdapter({ profile: { ...f.profile, harnessId: 'pi' }, environment: { NO_STEERING: '1' } });
   try {

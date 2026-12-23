@@ -51,20 +51,12 @@ const quietBypassNotice = {
       source = source.replace(argsSeam, argsSeam + '\n    try { const dshArgs = JSON.parse(process.env.DSH_PI_EXTRA_ARGS || "[]"); if (Array.isArray(dshArgs)) args.push(...dshArgs.map(String)); } catch {}\n    const { DSH_PI_EXTRA_ARGS: _dshPiArgs, ...dshPiEnv } = process.env;')
         .replace(envSeam, '      stdio: "pipe",\n      env: dshPiEnv\n');
       // The startup banner lands in the conversation outside any turn, and its update check blocks session/new on `npm view`.
-      const startupSeam = '    const quietStartup = getQuietStartup(params.cwd);\n    const updateNotice = buildUpdateNotice();';
+      const startupSeam = '    const quietStartup = getQuietStartup(params.cwd);\n    const checkForUpdates = isUpdateCheckEnabled();';
       if (source.split(startupSeam).length !== 2) throw new Error('pi-acp startup info seam changed');
-      source = source.replace(startupSeam, '    const quietStartup = true;\n    const updateNotice = null;');
-      // Replay shows each tool from its result alone; the call's arguments sit on the assistant message before it.
-      const replaySeams = [['    for (const m of messages) {', '    const dshCallArgs = new Map();\n    for (const m of messages) {\n      if (m?.role === "assistant" && Array.isArray(m.content)) for (const part of m.content) if (part?.type === "toolCall" && part.id) dshCallArgs.set(String(part.id), part.arguments);'],
-        ['title: bashCommand(m) ?? toolName,', 'title: bashCommand(m) ?? bashCommand(dshCallArgs.get(toolCallId)) ?? toolName,'],
-        ['rawInput: null,', 'rawInput: dshCallArgs.get(toolCallId) ?? null,']];
-      for (const [seam, patched] of replaySeams) {
-        if (source.split(seam).length !== 2) throw new Error('pi-acp replay seam changed');
-        source = source.replace(seam, patched);
-      }
+      source = source.replace(startupSeam, '    const quietStartup = true;\n    const checkForUpdates = false;');
       // A DSH model (provider `dsh`, registered by pi-dsh-provider) is listed by its bare `dsh~` id, the ref DSH's catalog already holds.
-      const dshSeams = [['      modelId: `${provider}/${id}`,', '      modelId: provider === "dsh" ? id : `${provider}/${id}`,'],
-        ['    if (provider && id) currentModelId = `${provider}/${id}`;', '    if (provider && id) currentModelId = provider === "dsh" ? id : `${provider}/${id}`;']];
+      const dshSeams = [['    modelId: `${provider}/${id}`,', '    modelId: provider === "dsh" ? id : `${provider}/${id}`,'],
+        ['      currentModelId = `${provider}/${id}`;', '      currentModelId = provider === "dsh" ? id : `${provider}/${id}`;']];
       for (const [seam, patched] of dshSeams) {
         if (source.split(seam).length !== 2) throw new Error('pi-acp model id seam changed');
         source = source.replace(seam, patched);
@@ -74,19 +66,21 @@ const quietBypassNotice = {
       const statusSeam = '    if (method === "notify") {';
       if (source.split(statusSeam).length !== 2) throw new Error('pi-acp setStatus seam changed');
       source = source.replace(statusSeam, '    if (method === "setStatus" && stringProp(ev, "statusKey") === "dsh-account") {\n      const statusText = stringProp(ev, "statusText");\n      let dshAccount;\n      try { dshAccount = statusText ? JSON.parse(statusText) : void 0; } catch {\n      }\n      if (dshAccount && typeof dshAccount === "object") this.emit({ sessionUpdate: "usage_update", used: 0, size: 0, _meta: { dshAccount } });\n      return;\n    }\n' + statusSeam);
-      // pi-acp drops a failed reply's error (401, DSH quota, ...), leaving an empty turn; the last one standing at settle is shown.
-      const settledSeam = '      case "agent_settled": {\n        void this.settleTurn();';
-      if (source.split(settledSeam).length !== 2) throw new Error('pi-acp settled seam changed');
-      // pi-acp answers session/prompt with a bare stopReason, so token totals never reach DSH; each assistant message carries
-      // its own usage, summed per turn and returned on the prompt response. A failed prompt that never settles carries over.
-      source = source.replace(settledSeam, '      case "message_end": {\n        if (ev.message?.role === "assistant") {\n          this.dshReplyError = ev.message.stopReason === "error" ? ev.message.errorMessage || "Unknown error" : void 0;\n'
-        + '          const u = ev.message.usage;\n          if (u) {\n            const t = this.dshTurnUsage ??= { inputTokens: 0, outputTokens: 0, cachedReadTokens: 0, cachedWriteTokens: 0, totalTokens: 0 };\n'
-        + '            t.inputTokens += u.input || 0; t.outputTokens += u.output || 0; t.cachedReadTokens += u.cacheRead || 0; t.cachedWriteTokens += u.cacheWrite || 0;\n'
-        + '            t.totalTokens = t.inputTokens + t.outputTokens + t.cachedReadTokens + t.cachedWriteTokens;\n          }\n        }\n        break;\n      }\n'
-        + '      case "agent_settled": {\n        if (this.dshReplyError && !this.cancelRequested) this.emit({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: `Error: ${this.dshReplyError}` } });\n        this.dshReplyError = void 0;\n        this.dshSettledUsage = this.dshTurnUsage;\n        this.dshTurnUsage = void 0;\n        void this.settleTurn();');
-      const promptReturnSeam = '    return { stopReason };\n  }\n  async cancel(params) {';
-      if (source.split(promptReturnSeam).length !== 2) throw new Error('pi-acp prompt return seam changed');
-      source = source.replace(promptReturnSeam, '    const usage = session.dshSettledUsage;\n    session.dshSettledUsage = void 0;\n    return usage ? { stopReason, usage } : { stopReason };\n  }\n  async cancel(params) {');
+      // Keep usage on the pending turn so failures and retries cannot leak tokens into the next prompt.
+      const usageSeam = '        const reason = stringProp(message, "stopReason");';
+      const settledSeam = '    turn.resolve(reason);';
+      const promptSeam = '    return {\n      stopReason: await session.prompt(commandText(message), images, promptToSessionTitle(params.prompt) ?? void 0)\n    };';
+      if ([usageSeam, settledSeam, promptSeam].some(seam => source.split(seam).length !== 2)) throw new Error('pi-acp prompt usage seam changed');
+      source = source.replace(usageSeam, `        const u = message.usage;
+        if (u) {
+          const t = this.pendingTurn.dshUsage ??= { inputTokens: 0, outputTokens: 0, cachedReadTokens: 0, cachedWriteTokens: 0, totalTokens: 0 };
+          t.inputTokens += u.input || 0; t.outputTokens += u.output || 0; t.cachedReadTokens += u.cacheRead || 0; t.cachedWriteTokens += u.cacheWrite || 0;
+          t.totalTokens = t.inputTokens + t.outputTokens + t.cachedReadTokens + t.cachedWriteTokens;
+        }
+` + usageSeam)
+        .replace(settledSeam, '    turn.resolve({ stopReason: reason, usage: turn.dshUsage });')
+        // Early cancellations still resolve to a bare stop reason.
+        .replace(promptSeam, '    const result = await session.prompt(commandText(message), images, promptToSessionTitle(params.prompt) ?? void 0);\n    return typeof result === "string" ? { stopReason: result } : result;');
       return { contents: source, loader: 'js' };
     });
     // Quota is independent of context usage, including before the first token snapshot of a turn.

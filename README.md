@@ -164,11 +164,12 @@ macOS 默认识别 `/Applications/WorkBuddy AI.app`。其他安装位置可用 `
 
 ### Pi
 
-Pi 没有原生 ACP，插件随包提供社区适配器 [`pi-acp`](https://github.com/svkozak/pi-acp)（0.0.35），由它启动本机 `pi --mode rpc`；用户只需安装 `pi`；模型可以用 DSH 已配置的外部模型（默认开启，无需登录 Pi），也可以按 Pi 自身方式配置服务商（`/login`、API Key 环境变量或 `~/.pi/agent/models.json`），两者同时列在模型菜单中。可通过启动环境变量 `PI_ACP_PI_COMMAND` 指定 `pi` 路径。
+Pi 没有原生 ACP，插件随包提供社区适配器 [`pi-acp`](https://github.com/svkozak/pi-acp)（0.0.36），由它启动本机 `pi --mode rpc`；用户只需安装 `pi`；模型可以用 DSH 已配置的外部模型（默认开启，无需登录 Pi），也可以按 Pi 自身方式配置服务商（`/login`、API Key 环境变量或 `~/.pi/agent/models.json`），两者同时列在模型菜单中。可通过启动环境变量 `PI_ACP_PI_COMMAND` 指定 `pi` 路径。
 
 - Pi 本体没有权限系统，插件通过随会话加载的 Pi 扩展（`--extension pi-permission-gate.mjs`）在工具调用前提供审批：**完全权限**不经审批（默认，已有的 DSH 完全访问权限会自动继承）；**只读免问**放行 `read`、`grep`、`find`、`ls`，其余工具逐条确认；**逐条确认**对每次工具调用弹窗，由用户在 DSH 中允许或拒绝。审批策略在 Pi 启动时固定，运行中切换模式会关闭并重启 Pi 进程。`pi-acp` 不把 MCP 服务器交给 Pi，受控会话（如 Superagent 执行器）依赖 MCP 工具，因此 Pi 不出现在受控会话可选列表中，直接绑定会被拒绝。
 - 只读会话以 `--tools read,grep,find,ls` 启动 Pi：工具白名单同时作用于内置与扩展工具，参与者无法执行命令或写文件。这是工具白名单而非沙箱，Pi 扩展本身仍会加载。
 - 模型与推理强度来自 Pi 的模型目录和 thinking 档位，分开展示；DSH 进展反馈与宿主说明通过 `--append-system-prompt` 传入，不进入用户消息。
+- Pi 回复时可以插话。如果消息到达时 Pi 已经结束当前轮次，DSH 会把它排到下一轮，避免重复发送。
 - 会话历史保存在 Pi 自己的会话文件中（`~/.pi/agent/sessions`），`pi-acp` 在 `~/.pi/pi-acp/session-map.json` 记录对应关系，关掉后可恢复；恢复时从历史中补回每次工具调用的命令与参数。插件读取模型目录时创建的探测会话会在结束后删除，不留在对应关系中。
 - 选择带 `(DSH)` 标记的模型时，插件以随包扩展 `pi-dsh-provider` 启动 Pi，把该模型注册为服务商 `dsh`，请求经仅监听 `127.0.0.1`、带随机凭据的转接层（Anthropic Messages 协议）交给 DSH 的 LLM 适配器；推理强度按 DSH 声明的档位由转接层施加。不写入 Pi 的设置与凭据文件，Pi 自身的默认模型保持不变；转接凭据只留在 Pi 进程内，模型执行的命令读不到。Pi 尚未登录且未选模型时，首个会话使用菜单中默认的第一个 DSH 模型。空闲时在 DSH 模型之间或与 Pi 自己的模型之间切换，会关闭当前进程，下次发送时恢复同一会话和历史。
 - `pi-acp` 的回合结果不带 token 用量，插件在构建时为它补上：把本回合每条助手消息自带的用量相加，随回合结果交给 DSH，所以会话和子智能体列表里的 token 数能正常累计。

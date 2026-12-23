@@ -86,7 +86,7 @@
     "@types/node": "24.13.3",
     "esbuild": "0.28.1",
     "jsonc-parser": "3.3.1",
-    "pi-acp": "0.0.35",
+    "pi-acp": "0.0.36",
     "typescript": "6.0.3",
     "zod": "4.4.3"
   },

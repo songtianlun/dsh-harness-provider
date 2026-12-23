@@ -21,7 +21,7 @@ const at = argv.indexOf('--session');
 const sessionFile = at >= 0 ? argv[at + 1] : join(process.env.PI_FAKE_DIR, randomUUID() + '.jsonl');
 const messages = existsSync(sessionFile) ? readFileSync(sessionFile, 'utf8').split('\\n').filter(Boolean).map(line => JSON.parse(line)) : [];
 const state = { model: { provider: 'fake', id: 'm1' }, thinkingLevel: 'low' };
-let waiting;
+let waiting, settling;
 const save = () => writeFileSync(sessionFile, messages.map(message => JSON.stringify(message)).join('\\n') + '\\n');
 const send = value => process.stdout.write(JSON.stringify(value) + '\\n');
 const ok = (command, id, data = {}) => send({ type: 'response', id, command: command.type, success: true, data });
@@ -36,6 +36,18 @@ createInterface({ input: process.stdin }).on('line', line => {
     case 'set_model': state.model = { provider: command.provider, id: command.modelId }; return ok(command, command.id, state.model);
     case 'get_commands': return ok(command, command.id, { commands: [] });
     case 'get_messages': return ok(command, command.id, { messages });
+    case 'steer':
+      log({ steer: command.message });
+      ok(command, command.id);
+      send({ type: 'agent_end' });
+      send({ type: 'agent_settled' });
+      return;
+    case 'get_session_stats':
+      if (!settling) return ok(command, command.id);
+      // Pi has settled, but pi-acp still awaits the last stats response.
+      settling = false;
+      send({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'settling' } });
+      return;
     case 'prompt': {
       log({ prompt: command.message });
       ok(command, command.id);
@@ -48,6 +60,16 @@ createInterface({ input: process.stdin }).on('line', line => {
       messages.push({ role: 'assistant', content: [{ type: 'text', text }] });
       save();
       send({ type: 'agent_start' });
+      if (command.message === 'wait') {
+        send({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'ready' } });
+        return;
+      }
+      if (command.message === 'settle') {
+        settling = true;
+        send({ type: 'agent_end' });
+        send({ type: 'agent_settled' });
+        return;
+      }
       if (command.message === 'confirm') {
         // Like the bundled gate extension: the call is announced, then the extension asks through ui.select before the tool runs.
         send({ type: 'message_update', assistantMessageEvent: { type: 'toolcall_start', toolCall: { id: 'bash-1', name: 'bash', partialArgs: '{"comm' } } });
@@ -81,6 +103,11 @@ createInterface({ input: process.stdin }).on('line', line => {
       }
       // Like pi, each attempt ends its assistant message; a failed one carries the error, and a retry may follow.
       if (command.message === 'fail' || command.message === 'flaky') send({ type: 'message_end', message: { role: 'assistant', content: [], stopReason: 'error', errorMessage: '401 bad key' } });
+      if (command.message === 'fail') {
+        send({ type: 'agent_end' });
+        send({ type: 'agent_settled' });
+        return;
+      }
       if (command.message === 'flaky') send({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text }], stopReason: 'stop' } });
       // Like pi, every assistant message ends with its own token usage; a tool loop makes several in one turn.
       if (command.message === 'usage') for (const usage of [{ input: 100, output: 20, cacheRead: 30, cacheWrite: 5 }, { input: 10, output: 2, cacheRead: 0, cacheWrite: 0 }]) send({ type: 'message_end', message: { role: 'assistant', content: [], stopReason: 'stop', usage } });
@@ -211,17 +238,44 @@ test('Pi 经内置 pi-acp 运行：DSH 说明进系统提示，思考档位不�
   } finally { await f.adapter.close(); await f.close(); }
 });
 
-test('Pi 回复失败时显示报错，重试成功的回合不显示', { timeout: 30000 }, async () => {
+test('Pi 运行中插话只注入一次，收尾时交回宿主排队，不另开轮次', { timeout: 30000 }, async () => {
+  const f = await fixture();
+  try {
+    const session = value(await f.adapter.open({ kind: 'create', cwd: f.root, permissionModeId: 'default' }));
+    assert.equal(typeof session.steer, 'function');
+    const output = session.outputs[Symbol.asyncIterator]();
+    const start = text => session.execute({ type: 'turn.start', turnId: text, input: [{ type: 'text', text }] });
+    value(await start('wait'));
+    await until(output, 'item.started');
+    value(await session.steer([{ type: 'text', text: 'now' }]));
+    assert.equal((await until(output, 'turn.completed')).at(-1).event.outcome.status, 'succeeded');
+    value(await start('settle'));
+    await until(output, 'item.started');
+    assert.equal((await session.steer([{ type: 'text', text: 'later' }])).error?.code, 'invalidState');
+    await until(output, 'turn.completed');
+    value(await start('later'));
+    await until(output, 'turn.completed');
+    assert.deepEqual((await f.entries()).filter(entry => entry.prompt || entry.steer),
+      [{ prompt: 'wait' }, { steer: 'now' }, { prompt: 'settle' }, { prompt: 'later' }]);
+    await session.close();
+  } finally { await f.adapter.close(); await f.close(); }
+});
+
+test('Pi 回复失败时上报轮次错误，重试成功的回合不显示错误', { timeout: 30000 }, async () => {
   const f = await fixture();
   try {
     const session = value(await f.adapter.open({ kind: 'create', cwd: f.root, permissionModeId: 'default' }));
     const output = session.outputs[Symbol.asyncIterator]();
-    const replies = async (turnId, text) => {
+    const run = async (turnId, text) => {
       value(await session.execute({ type: 'turn.start', turnId, input: [{ type: 'text', text }] }));
-      return (await until(output, 'turn.completed')).filter(entry => entry.kind === 'event' && entry.event.type === 'item.completed' && entry.event.snapshot.item.type === 'agentMessage').map(entry => entry.event.snapshot.item.text).join('');
+      return until(output, 'turn.completed');
     };
-    assert.match(await replies('host-1', 'fail'), /Error: 401 bad key/);
-    assert.doesNotMatch(await replies('host-2', 'flaky'), /Error/);
+    const failed = (await run('host-1', 'fail')).at(-1).event.outcome;
+    assert.equal(failed.status, 'failed');
+    assert.match(failed.error.message, /401 bad key/);
+    const retried = await run('host-2', 'flaky');
+    assert.equal(retried.at(-1).event.outcome.status, 'succeeded');
+    assert.deepEqual(retried.filter(entry => entry.event?.type === 'item.completed' && entry.event.snapshot.item.type === 'agentMessage').map(entry => entry.event.snapshot.item.text), ['reply:flaky']);
     await session.close();
   } finally { await f.adapter.close(); await f.close(); }
 });
