@@ -5,8 +5,9 @@
  */
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { readFileSync, readdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
@@ -301,6 +302,43 @@ export function antigravityAccountSnapshot(raw: string): HarnessAccountSnapshot 
   return { credits: { label: first.product, usedPercent: first.usagePercent,
     periodType: /five hour/i.test(first.metric) ? 'five_hour' : /weekly/i.test(first.metric) ? 'seven_day' : 'unknown',
     ...(first.resetsAt ? { resetsAt: first.resetsAt } : {}), productUsage } };
+}
+
+export function devinProfile(settings: SettingsSource = defaultSettings, environment = process.env): AcpProfile {
+  const command = (env: NodeJS.ProcessEnv) => env.DEVIN_BIN?.trim() || 'devin';
+  return {
+    harnessId: 'devin', kind: 'devin',
+    isInstalled: () => {
+      const env = withUserShellEnvironment({ ...environment });
+      return isCommandInstalled(command(env), env);
+    },
+    spawn: (raw, instructions) => {
+      const env = withUserShellEnvironment({ ...raw });
+      const key = process.platform === 'win32' ? 'APPDATA' : 'XDG_CONFIG_HOME';
+      const base = resolve(env[key] || join(env.HOME || homedir(), key === 'APPDATA' ? 'AppData/Roaming' : '.config'));
+      // Devin loads global rules from its config root, even with --config. Keep each process's rules private.
+      const root = mkdtempSync(join(tmpdir(), 'dsh-devin-'));
+      const cleanup = () => { try { rmSync(root, { recursive: true, force: true }); } catch { /* The CLI has already exited. */ } };
+      try {
+        mkdirSync(join(root, 'devin'));
+        for (const [dir, skip] of [['', 'devin'], ['devin', 'agents.local.md']] as const) {
+          const source = join(base, dir);
+          if (!existsSync(source)) continue;
+          for (const entry of readdirSync(source, { withFileTypes: true })) {
+            if (entry.name.toLowerCase() === skip) continue;
+            symlinkSync(join(source, entry.name), join(root, dir, entry.name), entry.isDirectory() ? 'junction' : 'file');
+          }
+        }
+        const local = join(base, 'devin', 'AGENTS.local.md');
+        const rules = [existsSync(local) ? readFileSync(local, 'utf8') : '', interactionInstructions, feedbackOf(settings()), instructions];
+        writeFileSync(join(root, 'devin', 'AGENTS.local.md'), rules.filter(Boolean).join('\n\n'), { mode: 0o600, flag: 'wx' });
+        return { command: command(env), args: ['acp', '--process-model', 'in-process'], env: { ...env, [key]: root }, cleanup };
+      } catch (cause) { cleanup(); throw cause; }
+    },
+    sessionMeta: kind => kind === 'create' ? { 'cognition.ai/persistOnCreate': true } : undefined,
+    deletesProbes: true,
+    limits: limitsOf(settings),
+  };
 }
 
 export function antigravityProfile(settings: SettingsSource = defaultSettings, environment = process.env): AcpProfile {

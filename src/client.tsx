@@ -183,7 +183,7 @@ const zh = {
   forkDialogScopeTurnHint: '仅带入本轮的提问与助手回复，不带更早的历史',
   forkDialogHarness: '选择 Harness', forkDialogLoading: '正在读取工作区与 Harness 信息…',
   forkDialogHint: '默认保持当前工作区、全部上下文与当前 Harness', forkDialogSubmit: '创建分支', forkDialogSubmitting: '正在创建…',
-  'setting.progressFeedback': '注入进展反馈说明', 'setting.progressFeedback.hint': '要求外部 Harness（Codex、Claude Code、Antigravity、Pi、OpenCode、WorkBuddy）在执行过程中用中文汇报进展。',
+  'setting.progressFeedback': '注入进展反馈说明', 'setting.progressFeedback.hint': '要求外部 Harness（Codex、Claude Code、Antigravity、Pi、OpenCode、WorkBuddy、Devin）在执行过程中用中文汇报进展。',
   'setting.progressFeedbackText': '进展反馈说明', 'setting.progressFeedbackText.hint': '作为系统说明交给新启动的原生会话，不进入用户消息。',
   'setting.requestTimeoutSeconds': 'ACP 请求超时', 'setting.requestTimeoutSeconds.hint': '新建会话、切换模型等单次请求的等待上限，不限制对话轮次本身。',
   'setting.sessionLoadTimeoutSeconds': '会话加载超时', 'setting.sessionLoadTimeoutSeconds.hint': '恢复或分支原生会话时回放历史的等待上限。',
@@ -281,7 +281,7 @@ const en: Record<keyof typeof zh,string> = {
   forkDialogScopeTurnHint:'Carries only this turn\'s prompt and reply without earlier history',
   forkDialogHarness:'Harness', forkDialogLoading:'Loading workspaces and Harnesses…',
   forkDialogHint:'Defaults keep the current workspace, full context, and current Harness', forkDialogSubmit:'Create branch', forkDialogSubmitting:'Creating…',
-  'setting.progressFeedback':'Progress feedback contract', 'setting.progressFeedback.hint':'Asks external Harnesses (Codex, Claude Code, Antigravity, Pi, OpenCode, WorkBuddy) to report progress in Chinese while they work.',
+  'setting.progressFeedback':'Progress feedback contract', 'setting.progressFeedback.hint':'Asks external Harnesses (Codex, Claude Code, Antigravity, Pi, OpenCode, WorkBuddy, Devin) to report progress in Chinese while they work.',
   'setting.progressFeedbackText':'Contract text', 'setting.progressFeedbackText.hint':'Given to newly started native sessions as system instructions, never as a user message.',
   'setting.requestTimeoutSeconds':'ACP request timeout', 'setting.requestTimeoutSeconds.hint':'Limit for one request such as a new session or a model switch; turns themselves are not limited.',
   'setting.sessionLoadTimeoutSeconds':'Session load timeout', 'setting.sessionLoadTimeoutSeconds.hint':'Limit for replaying history when resuming or branching a native session.',
@@ -674,7 +674,7 @@ function remoteSettingsForm(api: Pick<Api, 'readSettings' | 'updateSettings'>): 
     unset: field => mutate([{ op: 'unset', path: [field] }]),
   };
 }
-const ALL_HARNESSES: readonly State['harness'][] = ['dsh', 'codex', 'claude-code', 'antigravity', 'pi', 'opencode', 'workbuddy'];
+const ALL_HARNESSES: readonly State['harness'][] = ['dsh', 'codex', 'claude-code', 'antigravity', 'pi', 'opencode', 'workbuddy', 'devin'];
 const BUILTIN_HARNESS_META: readonly HarnessMeta[] = [
   { id: 'dsh', label: 'DSH 原生', kind: 'dsh' },
   { id: 'codex', label: 'Codex', kind: 'codex' },
@@ -683,6 +683,7 @@ const BUILTIN_HARNESS_META: readonly HarnessMeta[] = [
   { id: 'pi', label: 'Pi', kind: 'pi' },
   { id: 'opencode', label: 'OpenCode', kind: 'opencode' },
   { id: 'workbuddy', label: 'WorkBuddy', kind: 'workbuddy' },
+  { id: 'devin', label: 'Devin', kind: 'devin' },
 ];
 let knownHarnessCatalog: readonly HarnessMeta[] = BUILTIN_HARNESS_META;
 let knownHarnessMeta = new Map<string, HarnessMeta>(BUILTIN_HARNESS_META.map(item => [item.id, item]));
@@ -1375,7 +1376,7 @@ export function ForkDialogOverlay({ subscribe, close, loadState, loadWorkspaces,
   const currentWorkspaceId = workspaces.find(w => w.current)?.id ?? '';
   const currentHarness = state?.harness ?? 'dsh';
   const selectedWorkspace = workspaces.find(w => w.id === workspaceId);
-  const harnessOptions: Array<{ id: State['harness']; label: string; kind: 'dsh' | 'codex' | 'claude-code' | 'antigravity' | 'pi' | 'opencode' | 'workbuddy' }> = state?.harnessCatalog?.length
+  const harnessOptions: Array<{ id: State['harness']; label: string; kind: HarnessMeta['kind'] }> = state?.harnessCatalog?.length
     ? state.harnessCatalog.map(item => ({ id: item.id as State['harness'], label: item.label, kind: item.kind }))
     : (state?.availableHarnesses ?? []).map(id => ({ id, label: harnessLabel(id, t), kind: harnessKind(id) ?? 'codex' }));
   // The catalog usually lists DSH native itself; add it only when missing (e.g. hidden in settings).
@@ -3117,6 +3118,7 @@ const logos: Record<HarnessMeta['kind'], { mask: string; color: string }> = {
   antigravity: { color: '#4285F4', mask: svg('0 0 24 24', 'M2 20 10 4h4l8 16h-5l-5-11-5 11z') },
   // A plain π: crossbar with two legs.
   pi: { color: '#8B5CF6', mask: svg('0 0 24 24', 'M3 4h18v3.2h-3.6V20h-3.4V7.2h-4V20H6.6V7.2H3z') },
+  devin: { color: '#2499CB', mask: svg('0 0 24 24', 'M3 2h8a10 10 0 0 1 0 20H3V2zm5 5v10h3a5 5 0 0 0 0-10H8z') },
   workbuddy: { color: '#2878EF', mask: svg('0 0 24 24', 'M1 5h4l3 10 2-8h4l2 8 3-10h4l-5 15h-4l-2-7-2 7H6z') },
   opencode: { color: '#8C7C70', mask: svg('0 0 24 24', 'M5 3h14v18H5zm4 4v10h6V7z') },
   'claude-code': { color: '#D97757', mask: svg('0 0 24 24', CLAUDE_PATH) },

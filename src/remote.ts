@@ -9,7 +9,7 @@ export const selection = z.string().regex(HARNESS_SELECTION_PATTERN, '无效的 
 export const harnessMetaSchema = z.object({
   id: selection,
   label: z.string().min(1),
-  kind: z.enum(['dsh', 'codex', 'claude-code', 'antigravity', 'pi', 'opencode', 'workbuddy']),
+  kind: z.enum(['dsh', 'codex', 'claude-code', 'antigravity', 'pi', 'opencode', 'workbuddy', 'devin']),
   custom: z.object({ label: z.string().min(1) }).strict().optional(),
 }).strict();
 export const quotaRequest = z.object({ sessionId: z.string().min(1), provider: z.string().min(1).optional() }).strict();
@@ -183,7 +183,7 @@ export const pendingDispatchSchema = z.object({
   availableHarnesses: z.array(z.object({
     id: selection,
     label: z.string(),
-    kind: z.enum(['dsh', 'codex', 'claude-code', 'antigravity', 'pi', 'opencode', 'workbuddy']),
+    kind: z.enum(['dsh', 'codex', 'claude-code', 'antigravity', 'pi', 'opencode', 'workbuddy', 'devin']),
     defaults: z.object({
       model: z.string().optional(),
       thinking: z.string().optional(),

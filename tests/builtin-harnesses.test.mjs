@@ -55,7 +55,7 @@ test('内置 Harness 改名在名称目录和选择列表中生效，隐藏只�
   } finally { await ctx.fiber.dispose(); await rm(root, { recursive: true, force: true }); }
 });
 
-test('配置只接受四个内置 Harness 的名称和隐藏开关', () => {
+test('内置 Harness 校验显示名称和隐藏开关', () => {
   assert.deepEqual(Config({ builtinHarnesses: { codex: { label: 'Codex CLI', hidden: true } } }).builtinHarnesses.get().codex, { label: 'Codex CLI', hidden: true });
   assert.throws(() => Config({ builtinHarnesses: { codex: { hidden: 'yes' } } }));
 });
@@ -143,7 +143,7 @@ createRoot(document.querySelector('#root')).render(<App />);
     await page.addScriptTag({ content: bundle.outputFiles[0].text });
     const row = page.locator('.hp-set-row').filter({ hasText: '内置 Harness' });
     await expect(row).toHaveCount(1).catch(error => { throw new Error(`${error.message}\npage errors: ${errors.join('\n')}`); });
-    await expect(row.locator('.hp-set-builtin-name')).toHaveText(['DSH 原生', 'Codex', 'Claude Code', 'Antigravity', 'Pi', 'OpenCode', 'WorkBuddy']);
+    await expect(row.locator('.hp-set-builtin-name')).toHaveText(['DSH 原生', 'Codex', 'Claude Code', 'Antigravity', 'Pi', 'OpenCode', 'WorkBuddy', 'Devin']);
     const name = label => row.getByRole('textbox', { name: `${label} 显示名称`, exact: true });
     const shown = label => row.getByRole('switch', { name: `在选择列表中显示 ${label}`, exact: true });
     const last = () => page.evaluate(() => window.writes.at(-1));

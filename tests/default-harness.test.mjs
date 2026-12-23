@@ -15,7 +15,7 @@ import { Config, defaultSettings, settingsOf } from '../dist/settings.js';
 
 test('新会话默认 Harness 配置保留沿用上次，并校验可选值', () => {
   assert.equal(defaultSettings().defaultHarness, 'last');
-  for (const defaultHarness of ['last', 'dsh', 'codex', 'claude-code', 'antigravity']) {
+  for (const defaultHarness of ['last', 'dsh', 'codex', 'claude-code', 'antigravity', 'devin']) {
     assert.equal(settingsOf(Config({ defaultHarness }))().defaultHarness, defaultHarness);
   }
   for (const invalid of ['bad id!', 'harness', '']) {
@@ -102,7 +102,7 @@ createRoot(document.querySelector('#root')).render(<App />);
     const choose = async label => { await select.click(); await menu.getByRole('menuitemradio', {name: label}).click(); await expect(menu).toHaveCount(0); };
     await expect(select).toHaveText('沿用上次选择');
     await select.click();
-    assert.deepEqual(await menu.getByRole('menuitemradio').allTextContents(), ['沿用上次选择', 'DSH 原生', 'Codex', 'Claude Code', 'Antigravity', 'Pi', 'OpenCode', 'WorkBuddy']);
+    assert.deepEqual(await menu.getByRole('menuitemradio').allTextContents(), ['沿用上次选择', 'DSH 原生', 'Codex', 'Claude Code', 'Antigravity', 'Pi', 'OpenCode', 'WorkBuddy', 'Devin']);
     await expect(menu.getByRole('menuitemradio', {checked: true})).toHaveText('沿用上次选择');
     const [button, list] = [await select.boundingBox(), await menu.boundingBox()];
     assert.ok(list.y >= button.y + button.height, '菜单应在按钮下方展开');

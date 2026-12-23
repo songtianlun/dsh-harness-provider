@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { execFileSync } from 'node:child_process';
-import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { AcpAdapter, modelRef, formOf, formContent } from '../dist/acp-adapter.js';
 import { validateHostInteractionResponse } from '../dist/contracts.js';
-import { claudeProfile, codexProfile, codexPlugins, codexTurnOutcomes } from '../dist/acp-profiles.js';
+import { devinProfile, claudeProfile, codexProfile, codexPlugins, codexTurnOutcomes } from '../dist/acp-profiles.js';
 import { Context } from '@deepseek-ai/cordis';
 import Agents from '@deepseek-ai/dsh-agent';
 import Loop from '@deepseek-ai/dsh-agent-loop';
@@ -986,6 +986,45 @@ test('what Claude Code writes after its turn, woken by a finished background tas
     assert.deepEqual([turns[0], turns[2]].map(turn => turn.nativeTurnRef.nativeTurnKey), keys, 'replayed prompt turns carry the keys their live turns were bound to');
     await session.close();
   } finally { await adapter.close(); await f.close(); }
+});
+
+test('Devin 继承原有配置，隔离每次启动的宿主说明，恢复后轮次标识不变', { timeout: 20000 }, async t => {
+  const f = await fixture();
+  t.after(f.close);
+  const env = { PATH: process.env.PATH, DEVIN_BIN: process.execPath, XDG_CONFIG_HOME: f.root, APPDATA: f.root };
+  const profile = devinProfile(undefined, env);
+  assert.equal(profile.isInstalled(), true);
+  assert.equal(devinProfile(undefined, { DEVIN_BIN: join(f.root, 'missing') }).isInstalled(), false);
+  const rules = dir => join(dir, 'devin', 'AGENTS.local.md');
+  await mkdir(join(f.root, 'devin'));
+  await writeFile(rules(f.root), '原有规则');
+  await writeFile(join(f.root, 'devin', 'config.json'), '{}');
+  const launches = [];
+  const adapter = new AcpAdapter({ profile: { ...profile, spawn(environment, instructions) {
+    const launch = profile.spawn(environment, instructions);
+    const dir = launch.env[process.platform === 'win32' ? 'APPDATA' : 'XDG_CONFIG_HOME'];
+    launches.push(dir);
+    assert.equal(launch.command, process.execPath);
+    assert.deepEqual(launch.args, ['acp', '--process-model', 'in-process']);
+    return { ...launch, ...f.profile.spawn(launch.env) };
+  } }, environment: env });
+  t.after(() => adapter.close());
+  const session = value(await adapter.open({ kind: 'create', cwd: f.root, instructions: '仅首轮' }));
+  assert.match(await readFile(rules(launches[0]), 'utf8'), /原有规则[\s\S]*仅首轮/);
+  assert.equal(await readFile(join(launches[0], 'devin', 'config.json'), 'utf8'), '{}');
+  const output = session.outputs[Symbol.asyncIterator]();
+  value(await session.execute({ type: 'turn.start', turnId: 'one', input: [{ type: 'text', text: '第' }, { type: 'text', text: '一轮' }] }));
+  const key = events(await until(output, 'turn.completed'), 'turn.completed')[0].nativeTurnRef.nativeTurnKey;
+  await session.close();
+  const resumed = value(await adapter.open({ kind: 'resume', cwd: f.root, nativeRef: session.initialState.nativeRef, instructions: '恢复说明' }));
+  assert.equal(value(await resumed.readSnapshot()).turns[0].nativeTurnRef.nativeTurnKey, key);
+  assert.equal((await f.notes()).find(n => n.prompt).prompt, '第一轮');
+  const restored = await readFile(rules(launches[1]), 'utf8');
+  assert.match(restored, /恢复说明/);
+  assert.doesNotMatch(restored, /仅首轮/);
+  await resumed.close();
+  assert.equal(await readFile(rules(f.root), 'utf8'), '原有规则');
+  for (const dir of launches) await assert.rejects(readFile(rules(dir)), { code: 'ENOENT' });
 });
 
 test('a new process resumes through session/load, rebuilds the same turn keys, and forks at a message boundary', { timeout: 20000 }, async () => {

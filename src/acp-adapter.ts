@@ -1039,7 +1039,7 @@ class AcpSession implements HarnessSession {
   #catalogs: Catalogs;
   readonly #additionalCatalog: HarnessModelCatalog;
   readonly #requestedThinking?: string;
-  readonly #readOnlyWorkBuddy: boolean;
+  readonly #lockedMode?: string;
   #modes: Opened['modes'];
   /** The `models` extension of session/new: per-model effort support, which no later update repeats. */
   readonly #models: unknown;
@@ -1065,7 +1065,7 @@ class AcpSession implements HarnessSession {
     this.harnessId = harnessIdSchema.parse(options.profile.harnessId);
     this.#catalogs = catalogs; this.#additionalCatalog = options.additionalCatalog ?? { models: [], thinkingOptions: [] }; this.#modes = opened.modes; this.#models = record(opened as unknown).models;
     this.#requestedThinking = options.input.thinkingOptionId;
-    this.#readOnlyWorkBuddy = !!options.input.discussion && options.profile.kind === 'workbuddy';
+    if (options.input.discussion && (options.profile.kind === 'workbuddy' || options.profile.kind === 'devin')) this.#lockedMode = options.input.permissionModeId;
     this.#commands = commands;
     this.capabilities = capabilitiesOf(process_.initialized.agentCapabilities, catalogs, options.profile);
     if (process_.protocolVersion === 2 || record(record(process_.initialized._meta).steering).supported === true) this.steer = input => this.#steer(input);
@@ -1086,6 +1086,7 @@ class AcpSession implements HarnessSession {
     const { profile, input } = options;
     const kind = profile.kind ?? profile.harnessId;
     if (kind === 'antigravity' && input.discussion && input.permissionModeId !== 'plan') throw new Error('Antigravity 只读会话需要计划模式');
+    if (kind === 'devin' && input.discussion && input.permissionModeId !== 'ask') throw new Error('Devin 只读会话需要 Ask 模式');
     if (kind === 'workbuddy' && input.discussion && input.permissionModeId !== 'plan') throw new Error('WorkBuddy 只读会话需要计划模式');
     if (isFullAccessOnly(kind)) {
       if (input.discussion) {
@@ -1197,7 +1198,7 @@ class AcpSession implements HarnessSession {
         await this.#setConfig('sandbox', true);
       }
     }
-    else if (profile.kind === 'workbuddy' && mode && !this.#catalogs.permissionModes?.modes.some(entry => entry.id === mode)) throw new Error('WorkBuddy 不支持该权限模式');
+    else if ((profile.kind === 'workbuddy' || profile.kind === 'devin') && mode && !this.#catalogs.permissionModes?.modes.some(entry => entry.id === mode)) throw new Error(`${profile.kind === 'devin' ? 'Devin' : 'WorkBuddy'} 不支持该权限模式`);
     else if (mode && this.#catalogs.permissionModes?.modes.some(entry => entry.id === mode) && mode !== this.#catalogs.currentMode) await this.#setMode(mode);
     for (const [id, value] of Object.entries(input.configValues ?? {})) {
       if (!supportsModelConfig(this.harnessId, this.#state.effectiveModel?.id ?? input.model?.id, id, profile.kind)) continue;
@@ -1293,7 +1294,7 @@ class AcpSession implements HarnessSession {
   async #steer(input: HostInput[]): Promise<HarnessResult<{ accepted: true }>> {
     const active = this.#active;
     if (!active || this.#fault) return failed('invalidState', '当前没有可插入的原生轮次');
-    const prompt = blocksOf(input, this.#profile.kind === 'opencode' || this.#profile.kind === 'workbuddy');
+    const prompt = blocksOf(input, this.#profile.kind === 'opencode' || this.#profile.kind === 'workbuddy' || this.#profile.kind === 'devin');
     // ACP v2 (claude-agent-acp 0.119+) steers a busy turn through `session/prompt`; adapters declaring `_meta.steering` keep `_session/steering`.
     if (this.#process.protocolVersion === 2 && record(record(this.#process.initialized._meta).steering).supported !== true) {
       active.v2SteerPending = (active.v2SteerPending ?? 0) + 1;
@@ -1376,7 +1377,7 @@ class AcpSession implements HarnessSession {
           return { ok: true, value: { completed: true } };
         }
         case 'permissionMode.select': {
-          if (this.#readOnlyWorkBuddy && command.permissionModeId !== 'plan') return failed('invalidRequest', '只读会话不能变更权限');
+          if (this.#lockedMode && command.permissionModeId !== this.#lockedMode) return failed('invalidRequest', '只读会话不能变更权限');
           if (!this.#catalogs.permissionModes?.modes.some(mode => mode.id === command.permissionModeId)) return failed('invalidRequest', 'Unknown permission mode');
           const currentMode = this.#catalogs.currentMode ?? this.#modes?.currentModeId ?? '';
           const restarts = this.#profile.permissionRestarts?.(currentMode, command.permissionModeId)
@@ -1421,9 +1422,9 @@ class AcpSession implements HarnessSession {
       await this.#setConfig('mode', modeId);
       return;
     }
-    if (this.#profile.kind === 'workbuddy') {
+    if (this.#profile.kind === 'workbuddy' || this.#profile.kind === 'devin') {
       await this.#setConfig('mode', modeId);
-      if (this.#catalogs.currentMode !== modeId) throw new Error('WorkBuddy 未确认权限变更');
+      if (this.#catalogs.currentMode !== modeId) throw new Error(`${this.#profile.kind === 'devin' ? 'Devin' : 'WorkBuddy'} 未确认权限变更`);
       return;
     }
     const rawModeId = this.#catalogs.rawModeIds.get(modeId) ?? modeId;
@@ -1491,7 +1492,7 @@ class AcpSession implements HarnessSession {
     if (this.#active) return failed('sessionBusy', 'Turn is active', true);
     if (command.continuation) return this.#continue(command.turnId);
     if (!command.input.some(part => part.type === 'image' ? part.base64Data.length > 0 : part.text.trim())) return failed('invalidRequest', 'A non-empty prompt is required');
-    const blocks = blocksOf(command.input, this.#profile.kind === 'opencode' || this.#profile.kind === 'workbuddy');
+    const blocks = blocksOf(command.input, this.#profile.kind === 'opencode' || this.#profile.kind === 'workbuddy' || this.#profile.kind === 'devin');
     const lead = blocks[0];
     if (lead?.type === 'text' && this.#profile.skillInvocation) {
       // A slash-menu pick arrives as `/name …`; the agent may need its own spelling for an explicit skill mention.
@@ -1536,6 +1537,7 @@ class AcpSession implements HarnessSession {
         }
       }, cause => {
         const failure = toError(cause, 'Turn failed', this.#profile.kind === 'workbuddy' && !this.#state.effectiveModel?.id.startsWith('dsh~'));
+        if (this.#profile.kind === 'devin' && failure.code === 'authenticationRequired') failure.message = '请在终端运行 devin auth login 登录 Devin 后重试。';
         if (this.#closedClaudeQuery(failure)) return;
         if (failure.code === 'authenticationRequired') this.#authChanged({ kind: 'none', label: '未登录' });
         this.#finish(active, active.cancelled ? { status: 'cancelled', reason: 'Cancelled by user' } : { status: 'failed', error: failure });
@@ -2113,7 +2115,7 @@ class AcpSession implements HarnessSession {
     const active = this.#active;
     // An approval the agent needs for its own follow-up waits for the turn that shows it instead of being refused unseen.
     if (this.#asksBetweenTurns(params.sessionId)) return this.#inNextTurn(() => this.#permission(params, signal));
-    if (!active || signal.aborted || this.#readOnlyWorkBuddy || !this.#owns(params.sessionId) || !params.options.length || (this.#profile.kind === 'opencode' && this.#catalogs.currentMode === 'plan')) return Promise.resolve({ outcome: { outcome: 'cancelled' } });
+    if (!active || signal.aborted || this.#lockedMode || !this.#owns(params.sessionId) || !params.options.length || (this.#profile.kind === 'opencode' && this.#catalogs.currentMode === 'plan')) return Promise.resolve({ outcome: { outcome: 'cancelled' } });
     const meta = record(params._meta);
     const presentation = record(record(record(meta.jetbrains).air).permission ?? meta.permission);
     const command = commandOf(params.toolCall.rawInput);
