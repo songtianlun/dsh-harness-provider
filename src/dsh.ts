@@ -2183,11 +2183,6 @@ export class HarnessService extends TypertRemoteService {
     const inspection = await this.inspection(binding, !harness);
     if ('error' in inspection) return { ...empty, error: inspection.error };
     const { catalog } = inspection;
-    const defaultId = catalog.defaultModel?.id;
-    const fallback = defaultId !== undefined ? catalog.models.find(model => model.ref.id === defaultId) : undefined;
-    const current = catalog.models.find(model => model.ref.id === binding.model?.id) ?? fallback;
-    const allowed = current?.supportedThinkingOptionIds ?? catalog.thinkingOptions.map(option => option.id);
-    const defaultThinking = current?.defaultThinkingOptionId ?? catalog.defaultThinkingOptionId;
     const kind = this.kindOf(binding.harness);
     const baiduModels = new Map<string, string>();
     for (const model of catalog.models) {
@@ -2203,8 +2198,18 @@ export class HarnessService extends TypertRemoteService {
         ? this.baiduModelCredentials() : oneApiQuota?.credentials()),
       baiduModels.size ? this.billingMetadata(() => this.baiduModelCredentials(), true) : parseOneApiModelMetadata(null),
     ]);
+    // A Baidu model the account directory no longer offers is retired: hide it, unless this session is bound to it.
+    const models = catalog.models.filter(model => {
+      const name = baiduModels.get(model.ref.id);
+      return name === undefined || !baiduMetadata.available || baiduMetadata.available.has(name) || model.ref.id === binding.model?.id;
+    });
+    const defaultId = catalog.defaultModel?.id;
+    const fallback = defaultId !== undefined ? models.find(model => model.ref.id === defaultId) : undefined;
+    const current = models.find(model => model.ref.id === binding.model?.id) ?? fallback;
+    const allowed = current?.supportedThinkingOptionIds ?? catalog.thinkingOptions.map(option => option.id);
+    const defaultThinking = current?.defaultThinkingOptionId ?? catalog.defaultThinkingOptionId;
     return {
-      models: catalog.models.map(model => {
+      models: models.map(model => {
         // The gateway names models as ducx does; a ref the adapter encoded (b64.…, e.g. a Chinese name) is read back first,
         // and Claude Code's context-window suffix (`[1m]`) is stripped when the gateway only lists the bare model name.
         const name = modelValue(model.ref);
@@ -2218,7 +2223,7 @@ export class HarnessService extends TypertRemoteService {
         return { id: model.ref.id, label: model.label, resolved: model.resolvedModelLabel ?? null, thinkingOptionIds: model.supportedThinkingOptionIds ?? null,
           ...(model.billingLabel ? { billingLabel: model.billingLabel } : {}), ...(multiplier !== undefined ? { billingMultiplier: multiplier } : {}), ...(status ? { modelStatus: status } : {}) };
       }),
-      defaultModel: defaultId !== undefined ? { id: defaultId, label: fallback?.label ?? defaultId, resolved: fallback?.resolvedModelLabel ?? null } : null,
+      defaultModel: fallback ? { id: defaultId, label: fallback.label, resolved: fallback.resolvedModelLabel ?? null } : null,
       thinkingOptions: catalog.thinkingOptions.map(option => ({ id: option.id, label: option.label })),
       defaultThinkingOptionId: defaultThinking && allowed.includes(defaultThinking) ? defaultThinking : null,
       permissionModes: isFullAccessOnly(kind) ? [{ id: 'default', label: '完全访问', dangerous: true }] : (inspection.permissionModes?.modes ?? []).map(mode => ({ id: mode.id, label: mode.label, dangerous: mode.dangerous === true || (kind === 'devin' && mode.id === 'bypass') || (kind === 'workbuddy' && ['fullAccess', 'bypassPermissions'].includes(mode.id)) })),
@@ -2258,7 +2263,8 @@ export class HarnessService extends TypertRemoteService {
       const entry = { until: Infinity, work: fetchOneApiModelMetadata(credentials).then(async metadata => {
         if (complete) {
           const full = await this.comateModelMetadata(credentials).catch(() => parseOneApiModelMetadata(null));
-          metadata = { multipliers: new Map([...full.multipliers, ...metadata.multipliers]), statuses: new Map([...full.statuses, ...metadata.statuses]) };
+          // Only the account directory decides which models are offered; the full directory just fills in rates.
+          metadata = { multipliers: new Map([...full.multipliers, ...metadata.multipliers]), statuses: new Map([...full.statuses, ...metadata.statuses]), available: metadata.available };
         }
         entry.until = Date.now() + this.settings().catalogCacheSeconds * 1000;
         return metadata;

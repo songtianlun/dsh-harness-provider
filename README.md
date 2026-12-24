@@ -413,4 +413,4 @@ DSH `0.2.2-rc.2` 的 macOS 桌面发行包已验证类型检查、构建和全�
 
 本项目采用 [MIT License](LICENSE)。第三方依赖许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
-DSH 原生的 `baidu-oneapi` 模型使用模型配置中的 API Key 查询计费倍率，并复用 Ducc 登录查询余额。百度原生模型和 Harness 中的百度 DSH 外部模型，优先使用账号目录明确返回的倍率；确认与本机 Comate 登录使用同一网关时，从完整目录按精确模型 ID 补齐缺失项，不通过“内部”等后缀推算倍率。补全失败仍保留账号目录已有的倍率。Ducc／Ducx Harness 自身的目录和倍率同步 Comate。账号凭据优先取自运行中的 Ducc／Ducx；没有运行进程时，读取 Ducc 的 `~/.comate/login-user/<用户名>` 登录令牌和 `~/.baidu-cc/baidu-cc/settings.json` 网关地址。仅存在一个本地登录账号时采用该账号；登录信息缺失、过期或账号不唯一时不显示余额。
+DSH 原生的 `baidu-oneapi` 模型使用模型配置中的 API Key 查询计费倍率，并复用 Ducc 登录查询余额。百度原生模型和 Harness 中的百度 DSH 外部模型，优先使用账号目录明确返回的倍率；确认与本机 Comate 登录使用同一网关时，从完整目录按精确模型 ID 补齐缺失项，不通过“内部”等后缀推算倍率。补全失败仍保留账号目录已有的倍率。模型菜单不展示账号目录（`available_models`）中已不存在的百度模型；会话当前已绑定的模型仍显示，目录读取失败时保留全部模型。Ducc／Ducx Harness 自身的目录和倍率同步 Comate。账号凭据优先取自运行中的 Ducc／Ducx；没有运行进程时，读取 Ducc 的 `~/.comate/login-user/<用户名>` 登录令牌和 `~/.baidu-cc/baidu-cc/settings.json` 网关地址。仅存在一个本地登录账号时采用该账号；登录信息缺失、过期或账号不唯一时不显示余额。

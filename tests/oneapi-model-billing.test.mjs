@@ -224,11 +224,13 @@ test('百度原生与 Harness 外部模型用完整目录补齐倍率，账号�
     ['baidu-oneapi', 'ERNIE-Light-DT-1.0'], ['baidu-oneapi', 'Kimi-K2.7-Code'], ['baidu-oneapi', 'unknown'], ['other', 'ERNIE-Light-DT-1.0'],
   ].map(([provider, id]) => ({ ref: { id: dshModelId(provider, id) }, label: id })), thinkingOptions: [] } });
   let supplements = 0, accountRequests = 0;
+  // 账号目录额外列出 ERNIE-Light-DT-1.0（不带倍率和状态），它的倍率仍由完整目录补齐。
+  let directory = { ...available, data: [...available.data, { model: 'ERNIE-Light-DT-1.0' }] };
   h.comateModelMetadata = async () => { supplements++; return { statuses: new Map([['Kimi-K2.7-Code', { status: 'red' }]]), multipliers: new Map([
     ['ERNIE-Light-DT-1.0', 0.5], ['Kimi-K2.7-Code', 1], ['GLM-5.3-Flash', 9],
   ]) }; };
   t.mock.method(globalThis, 'fetch', async url => {
-    if (String(url).endsWith('/available_models')) { accountRequests++; return new Response(JSON.stringify(available)); }
+    if (String(url).endsWith('/available_models')) { accountRequests++; return new Response(JSON.stringify(directory)); }
     return new Response(JSON.stringify({ success: true, data: { remaining_quota: 12 } }));
   });
   const quota = await h.quota({ sessionId: 'native' });
@@ -237,8 +239,16 @@ test('百度原生与 Harness 外部模型用完整目录补齐倍率，账号�
   assert.equal(quota.modelStatuses['Kimi-K2.7-Code'].status, 'red');
   assert.equal(quota.multipliers['GLM-5.3-Flash'], 0.2, '不能用全量目录覆盖账号明确返回的倍率');
   const catalog = await h.dispatchModels({ harness: 'codex' });
-  assert.deepEqual(catalog.models.map(model => model.billingMultiplier), [0.5, 1, undefined, undefined]);
+  assert.deepEqual(catalog.models.map(model => model.billingMultiplier), [0.5, undefined], '账号目录没有的 Kimi-K2.7-Code 和 unknown 不展示');
   assert.equal(supplements, 1); assert.equal(accountRequests, 1, '两个菜单共享倍率缓存');
+  directory = available; h.modelMetadata.clear();
+  const hidden = await h.dispatchModels({ harness: 'codex' });
+  assert.deepEqual(hidden.models.map(model => model.id), [dshModelId('other', 'ERNIE-Light-DT-1.0')], '账号目录不再提供的百度模型不展示');
+  h.runner = { live: new Map() };
+  h.bindings.read = async () => ({ harness: 'codex', model: { id: dshModelId('baidu-oneapi', 'unknown') } });
+  assert.deepEqual((await h.models({ sessionId: 'bound' })).models.map(model => model.id), [dshModelId('baidu-oneapi', 'unknown'), dshModelId('other', 'ERNIE-Light-DT-1.0')],
+    '会话已绑定的模型仍显示');
+  h.bindings.read = async () => undefined;
   h.modelMetadata.clear();
   h.comateModelMetadata = async () => { throw new Error('目录暂不可用'); };
   const fallback = await h.quota({ sessionId: 'native' });
@@ -251,6 +261,9 @@ test('百度原生与 Harness 外部模型用完整目录补齐倍率，账号�
   const statusOnly = await h.quota({ sessionId: 'native' });
   assert.deepEqual(statusOnly.multipliers, {});
   assert.equal(statusOnly.modelStatuses['only-status'].status, 'red', '没有倍率时仍向原生菜单提供状态');
+  t.mock.method(globalThis, 'fetch', async () => new Response('{}', { status: 503 }));
+  h.modelMetadata.clear();
+  assert.equal((await h.dispatchModels({ harness: 'codex' })).models.length, 4, '目录读取失败时保留全部模型');
 });
 
 test('百度完整倍率补全不向其它网关发送 Comate 认证', async t => {

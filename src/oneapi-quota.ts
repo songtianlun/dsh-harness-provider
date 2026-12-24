@@ -173,19 +173,22 @@ export function parseOneApiModelMultipliers(raw: unknown): Map<string, number> {
   return rates;
 }
 
-export type OneApiModelMetadata = { multipliers: Map<string, number>; statuses: Map<string, ModelStatus> };
+/** `available` lists the account directory's models; null when no directory could be read, so nothing may be treated as absent from it. */
+export type OneApiModelMetadata = { multipliers: Map<string, number>; statuses: Map<string, ModelStatus>; available: Set<string> | null };
 const statusModel = z.object({ model: z.string().min(1), model_status: z.object({
   status: modelStatusSchema.shape.status.catch('gray'), updated_at: z.string().optional().catch(undefined),
 }).nullish().catch(undefined) });
 export function parseOneApiModelMetadata(raw: unknown): OneApiModelMetadata {
-  const statuses = new Map<string, ModelStatus>();
+  const statuses = new Map<string, ModelStatus>(), available = new Set<string>();
   const body = availableModels.safeParse(raw);
   if (body.success && body.data.success) for (const row of body.data.data) {
     const model = statusModel.safeParse(row);
-    if (model.success) statuses.set(model.data.model, { status: model.data.model_status?.status ?? 'gray',
+    if (!model.success) continue;
+    available.add(model.data.model);
+    statuses.set(model.data.model, { status: model.data.model_status?.status ?? 'gray',
       ...(model.data.model_status?.updated_at ? { updatedAt: model.data.model_status.updated_at } : {}) });
   }
-  return { multipliers: parseOneApiModelMultipliers(raw), statuses };
+  return { multipliers: parseOneApiModelMultipliers(raw), statuses, available: body.success && body.data.success ? available : null };
 }
 
 /** The same gateway response supplies prices and model health. */
