@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ComponentType, type CSSProperties, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ComponentType, type CSSProperties, type ReactNode } from 'react';
 import { BUILTIN_EXTERNAL_HARNESSES, HARNESS_SELECTION_PATTERN, isFullAccessOnly, supportsModelConfig, type HarnessMeta, type ModelStatus } from './contracts.js';
 import { createPortal } from 'react-dom';
 import { Button, IconInfoOutlineRegular, Switch, Tag, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives';
@@ -70,7 +70,7 @@ type Api = {
   dispatchModels?(request: {harness: State['harness']}): Promise<RemoteResult<Models>>;
   select(request: {sessionId: string; harness: State['harness']; handoff?: { seq: number; text: string }}): Promise<RemoteResult<State>>;
   models(request: {sessionId: string; harness?: Exclude<State['harness'], 'dsh'>; workspaceId?: string}): Promise<RemoteResult<Models>>;
-  workspaces(request: {sessionId: string}): Promise<RemoteResult<Workspaces>>;
+  workspaces(request: {sessionId: string; includeWorktrees?: boolean}): Promise<RemoteResult<Workspaces>>;
   fork?(request: {sideChat?: boolean; sessionId: string; atSeq?: number; workspaceId?: string; scope?: 'all' | 'turn'; harness?: State['harness']}): Promise<RemoteResult<{sessionId: string}>>;
   loginWorkbuddy(request: {sessionId: string}): Promise<RemoteResult<null>>;
   selectModel(request: {sessionId: string; model: string}): Promise<RemoteResult<State>>;
@@ -568,8 +568,8 @@ function ModelStatusIndicator({ status, t }: { status?: ModelStatus; t: T }) {
   const title = status.updatedAt ? `${label} · ${t('modelStatusUpdated', { value: status.updatedAt })}` : label;
   return <span className="hp-model-status" data-status={status.status} role="img" aria-label={label} title={title} />;
 }
-function Option({ icon, label, hint, billing, status, selected, disabled, multiple, onClick }: { icon?: ReactNode; label: string; hint?: string; billing?: string; status?: ReactNode; selected: boolean; disabled?: boolean; multiple?: boolean; onClick: () => void }) {
-  return <button type="button" role={multiple ? 'menuitemcheckbox' : 'menuitemradio'} aria-checked={selected} className="hp-option" disabled={disabled} onClick={onClick}>
+function Option({ icon, label, hint, billing, status, selected, disabled, multiple, onClick, title, className, ariaLabel }: { icon?: ReactNode; label: ReactNode; title?: string; className?: string; ariaLabel?: string; hint?: string; billing?: string; status?: ReactNode; selected: boolean; disabled?: boolean; multiple?: boolean; onClick: () => void }) {
+  return <button type="button" role={multiple ? 'menuitemcheckbox' : 'menuitemradio'} aria-checked={selected} aria-label={ariaLabel} title={title} className={className ? `hp-option ${className}` : 'hp-option'} disabled={disabled} onClick={onClick}>
     {icon && <span className="hp-option-icon">{icon}</span>}
     <span className="hp-option-copy"><span className="hp-option-heading">{status}<span className="hp-option-name">{label}</span>
       {billing && <span className="hp-option-billing">{billing}</span>}</span>{hint && <span className="hp-option-hint">{hint}</span>}</span>
@@ -1170,7 +1170,51 @@ function SessionRecovery({ sessionId, recover, running, onChange }: {
   </span>;
 }
 
-type ModalSelectOption = { value: string; label: string; hint?: string; icon?: ReactNode };
+type ModalSelectOption = {
+  value: string; label: string; hint?: string; icon?: ReactNode;
+  workspace?: { path: string; name: ReactNode; child: boolean; heading?: string };
+};
+
+const WorktreeIcon = () => <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden>
+  <circle cx="6" cy="18" r="2.6" /><circle cx="18" cy="6" r="2.6" /><path d="M6 3v12.4M18 8.6c0 6.2-10.4 2.5-12 7" />
+</svg>;
+
+function forkWorkspaceOptions(items: Workspaces, t: T): ModalSelectOption[] {
+  const groups = new Map<string, Workspaces>();
+  for (const item of items) {
+    const key = item.mainPath ?? item.path;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key)!.push(item);
+  }
+  const current = items.find(item => item.current);
+  const first = current?.mainPath ?? current?.path;
+  return [...groups].sort(([a], [b]) => Number(b === first) - Number(a === first)).flatMap(([path, group]) => {
+    const main = group.find(item => !item.mainPath);
+    const project = main?.title ?? path.split(/[\\/]/).pop() ?? path;
+    const children = group.filter(item => item.mainPath);
+    // Only shorten generated directory titles, never a workspace alias.
+    const names = children.map(({ title, path }) => path.split(/[\\/]/).pop() === title ? title.replace(/^(.+)-[a-f0-9]{12}$/iu, '$1') : title);
+    const option = (item: Workspaces[number], name: string, heading?: string): ModalSelectOption => {
+      const suffix = item.current ? ` (${t('forkDialogCurrent')})` : '';
+      return {
+        value: item.id, label: (item.mainPath ? `${project} / ${name}` : name) + suffix,
+        hint: item.mainPath ? undefined : projectPlace(item),
+        workspace: { path: item.path, child: !!item.mainPath, heading,
+          name: <>{name}{suffix && <span className="hp-fork-current">{suffix}</span>}</> },
+      };
+    };
+    const rows = main ? [option(main, project)] : [];
+    children.forEach((item, index) => {
+      let name = names[index];
+      if (name !== item.title && names.some((other, i) => i !== index && other === name)) {
+        const short = item.title.slice(0, -8);
+        name = children.some(other => other !== item && other.title.startsWith(short)) ? item.title : short;
+      }
+      rows.push(option(item, name, !main && index === 0 ? project : undefined));
+    });
+    return rows;
+  });
+}
 /** Modal dropdown using the project's `.hp-menu` + `Option` surface, portaled above the modal so long lists never clip. */
 function ModalSelect({ value, fallbackLabel, options, label, disabled = false, onChange }: {
   value: string;
@@ -1182,6 +1226,7 @@ function ModalSelect({ value, fallbackLabel, options, label, disabled = false, o
 }) {
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState<CSSProperties>();
+  const workspaceMenu = !!options[0]?.workspace;
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const scrolledRef = useRef(false);
@@ -1227,7 +1272,7 @@ function ModalSelect({ value, fallbackLabel, options, label, disabled = false, o
 
   useLayoutEffect(() => {
     if (!open) return;
-    const GAP = 4, MARGIN = 12, MAX_H = 320;
+    const GAP = 4, MARGIN = 12, MAX_H = workspaceMenu ? 460 : 320;
     const place = () => {
       const trigger = triggerRef.current;
       if (!trigger) return;
@@ -1256,7 +1301,7 @@ function ModalSelect({ value, fallbackLabel, options, label, disabled = false, o
       window.removeEventListener('resize', place);
       document.removeEventListener('scroll', onScroll, true);
     };
-  }, [open, close]);
+  }, [open, close, workspaceMenu]);
 
   useLayoutEffect(() => {
     if (!open || !pos || scrolledRef.current) return;
@@ -1274,7 +1319,8 @@ function ModalSelect({ value, fallbackLabel, options, label, disabled = false, o
   };
 
   return <div className="hp-dispatch-select-wrap">
-    <button ref={triggerRef} type="button" className="hp-dispatch-select" aria-label={label} aria-haspopup="menu" aria-expanded={open}
+    <button ref={triggerRef} type="button" className={workspaceMenu ? 'hp-dispatch-select hp-fork-select' : 'hp-dispatch-select'}
+      title={selected?.workspace?.path} aria-description={workspaceMenu ? selected?.label : undefined} aria-label={label} aria-haspopup="menu" aria-expanded={open}
       disabled={disabled} onClick={() => setOpen(v => !v)}
       onKeyDown={event => {
         if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); setOpen(true); }
@@ -1290,9 +1336,13 @@ function ModalSelect({ value, fallbackLabel, options, label, disabled = false, o
         else if (event.key === 'Home') { event.preventDefault(); menuRef.current?.querySelector<HTMLButtonElement>('[role="menuitemradio"]:not(:disabled)')?.focus(); }
         else if (event.key === 'End') { event.preventDefault(); const items = menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]:not(:disabled)'); items?.[items.length - 1]?.focus(); }
       }}>
-      {options.map(option => <Option key={option.value} icon={option.icon} label={option.label} hint={option.hint}
-        selected={option.value === value}
-        onClick={() => { close(); if (option.value !== value) onChange(option.value); }} />)}
+      {options.map(({ value: id, icon, label, hint, workspace }) => <Fragment key={id}>
+        {workspace?.heading && <div className="hp-fork-heading" role="presentation"><FolderIcon />{workspace.heading}</div>}
+        <Option icon={workspace ? (workspace.child ? <WorktreeIcon /> : <FolderIcon />) : icon}
+          title={workspace?.path} className={workspace && (workspace.child ? 'hp-fork-child' : 'hp-fork-project')}
+          label={workspace?.name ?? label} ariaLabel={workspace?.child ? label : undefined} hint={hint} selected={id === value}
+          onClick={() => { close(); if (id !== value) onChange(id); }} />
+      </Fragment>)}
     </div>, document.body)}
   </div>;
 }
@@ -1436,14 +1486,10 @@ export function ForkDialogOverlay({ subscribe, close, loadState, loadWorkspaces,
         <div className="hp-dispatch-field">
           <span className="hp-dispatch-label">{t('forkDialogWorkspace')}</span>
           <ModalSelect label={t('forkDialogWorkspace')} disabled={busy || loading} value={workspaceId}
-            options={workspaces.map(item => ({
-              value: item.id,
-              label: item.current ? `${item.title} (${t('forkDialogCurrent')})` : item.title,
-              hint: projectPlace(item),
-            }))}
+            options={forkWorkspaceOptions(workspaces, t)}
             onChange={setWorkspaceId} />
         </div>
-        {selectedWorkspace && <div className="hp-dispatch-cwd" title={selectedWorkspace.path}>{shortPath(selectedWorkspace.path)}</div>}
+        {selectedWorkspace && <div className="hp-dispatch-cwd hp-fork-path" title={selectedWorkspace.path}>{shortPath(selectedWorkspace.path)}</div>}
       </div>}
       <div className="hp-dispatch-section">
         <span className="hp-dispatch-label">{t('forkDialogScope')}</span>
@@ -2596,6 +2642,19 @@ ${nativeContextColors}
 .hp-dispatch-menu .hp-option-name{font-size:13px;line-height:20px;font-weight:400}
 .hp-dispatch-menu .hp-option[aria-checked='true'] .hp-option-name{font-weight:500}
 .hp-dispatch-menu .hp-option-hint{font-size:11.5px;line-height:16px}
+.hp-dispatch-menu .hp-fork-project .hp-option-name,.hp-fork-heading{font-weight:500}
+.hp-fork-heading{display:flex;align-items:center;gap:8px;padding:6px 8px;font-size:13px;overflow-wrap:anywhere}
+.hp-fork-heading svg,.hp-fork-project .hp-option-icon,.hp-fork-project .hp-option-hint{color:var(--dsw-alias-label-secondary)}
+.hp-dispatch-menu .hp-fork-child{position:relative;margin-left:30px;width:calc(100% - 30px)}
+.hp-fork-child::before,.hp-fork-child:has(+.hp-fork-child)::after{content:'';position:absolute;left:-14px;top:0;height:50%;border-left:1px solid var(--dsw-alias-border-l3,var(--dsw-alias-border-l2))}
+.hp-fork-child::before{width:12px;border-bottom:1px solid var(--dsw-alias-border-l3,var(--dsw-alias-border-l2));border-bottom-left-radius:5px}
+.hp-fork-child:has(+.hp-fork-child)::after{top:50%}
+.hp-fork-current,.hp-fork-child .hp-option-icon,.hp-fork-child .hp-check,.hp-fork-project .hp-check{color:color-mix(in srgb,var(--dsw-alias-brand-primary,#4D6BFE) 62%,var(--dsw-alias-label-primary))}
+.hp-fork-current{font-size:11.5px;font-weight:400;white-space:nowrap}
+.hp-dispatch-select.hp-fork-select{height:auto;min-height:34px;padding-block:6px}
+.hp-fork-select .hp-dispatch-select-label,.hp-fork-child .hp-option-name,.hp-fork-project .hp-option-name{white-space:normal;overflow-wrap:anywhere}
+@media(pointer:coarse){.hp-dispatch-select.hp-fork-select{min-height:44px}}
+.hp-dispatch-cwd.hp-fork-path{white-space:normal;overflow-wrap:anywhere;font-family:inherit;color:var(--dsw-alias-label-secondary)}
 .hp-dispatch-seg{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
 .hp-dispatch-seg button{height:34px;padding:0 10px;border:1px solid var(--dsw-alias-border-l2);border-radius:9px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12.5px;cursor:pointer;transition:border-color 120ms ease,background-color 120ms ease,color 120ms ease}
 .hp-dispatch-seg button:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
@@ -4022,7 +4081,7 @@ export async function apply(ctx: Context): Promise<void> {
       },
       close: () => publishForkRequest(null),
       loadState: sessionId => value(scope.remote.harness.state({ sessionId })),
-      loadWorkspaces: sessionId => value(scope.remote.harness.workspaces({ sessionId })),
+      loadWorkspaces: sessionId => value(scope.remote.harness.workspaces({ sessionId, includeWorktrees: true })),
       fork: request => value(scope.remote.harness.fork!(request)),
       openSession: sessionId => { (ctx.get('uiWorkspace') as UiWorkspace | undefined)?.openSession(sessionId as SessionId); },
     };

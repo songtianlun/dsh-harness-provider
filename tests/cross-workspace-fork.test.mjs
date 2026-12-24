@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -359,6 +360,15 @@ test('真实宿主全栈（SQLite 持久化 + WorkspaceRegistry + AgentLoop + �
 
     const wsA = await ctx.workspaceRegistry.create(wsADir, 'work');
     const wsB = await ctx.workspaceRegistry.create(wsBDir, 'life');
+    const git = (...args) => execFileSync('git', ['-C', wsADir, ...args], { stdio: 'pipe' });
+    git('init');
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.org', 'commit', '--allow-empty', '-m', 'base');
+    const linkedDir = join(wsADir, '..', 'unrelated name');
+    git('worktree', 'add', '--detach', linkedDir);
+    const linked = await ctx.workspaceRegistry.create(linkedDir, 'unrelated name');
+    const ordinaryDir = join(wsADir, '..', 'work-worktrees', 'task-123456789abc');
+    await mkdir(ordinaryDir, { recursive: true });
+    const ordinary = await ctx.workspaceRegistry.create(ordinaryDir, 'task-123456789abc');
     const srcId = SessionId('session-src-real-1');
     const { agent: srcAgent } = await ctx.agents.create({
       sessionId: srcId,
@@ -416,6 +426,11 @@ test('真实宿主全栈（SQLite 持久化 + WorkspaceRegistry + AgentLoop + �
     });
     await new Promise(r => setTimeout(r, 150));
     assert.ok(service);
+    const plain = await service.workspaces({ sessionId: srcId });
+    assert.ok(plain.every(item => !item.mainPath));
+    const targets = await service.workspaces({ sessionId: srcId, includeWorktrees: true });
+    assert.deepEqual(targets.filter(item => item.mainPath).map(item => [item.id, item.mainPath]), [[linked.id, wsADir]]);
+    assert.ok(targets.some(item => item.id === ordinary.id && !item.mainPath));
 
     const resCodex = await service.fork({ sessionId: srcId, atSeq: 11, workspaceId: wsB.id, scope: 'turn', harness: 'codex' });
     assert.ok(wsB.sessionIds.includes(resCodex.sessionId));
@@ -456,9 +471,8 @@ window.openedSessions = [];
 let emit, latest = null;
 const subscribe = fn => { emit = fn; if (latest !== null) fn(latest); return () => { emit = null; }; };
 const close = () => { latest = null; emit?.(null); };
-const zhMap = zh;
 const t = (key, params) => {
-  let s = zhMap[key] ?? key;
+  let s = (window.english ? en : zh)[key] ?? key;
   if (params) for (const [k, v] of Object.entries(params)) s = s.replaceAll('{' + k + '}', String(v));
   return s;
 };
@@ -484,9 +498,14 @@ const state = {
   supersededTurns: [],
 };
 const workspaces = [
+  { id: 'ws-polish', title: 'polish-panel-display-abc8ee27abdd', path: '/Users/dev/AIProjects/dsh-superagent-worktrees/polish-panel-display-abc8ee27abdd', mainPath: '/Users/dev/AIProjects/dsh-superagent', current: false },
   { id: 'ws-provider', title: 'dsh-harness-provider', path: '/Users/dev/AIProjects/dsh-harness-provider', current: true },
+  { id: 'ws-sidebar', title: 'dsh-git-sidebar', path: '/Users/dev/AIProjects/dsh-git-sidebar', current: false },
+  { id: 'ws-ignore', title: 'design-pending-ignore-b96c3a5c3c2e', path: '/Users/dev/AIProjects/other/design-pending-ignore-b96c3a5c3c2e', mainPath: '/Users/dev/AIProjects/dsh-git-sidebar', current: false },
   { id: 'ws-superagent', title: 'dsh-superagent', path: '/Users/dev/AIProjects/dsh-superagent', current: false },
   { id: 'ws-web', title: 'dsh-web-console', path: '/Users/dev/AIProjects/dsh-web-console', current: false },
+  ...['review-accidental-send-d5e27362909e', 'check-123456789abc', 'check-abcdef123456'].map(title => ({ id: title, title, path: '/Users/dev/AIProjects/trees/' + title, mainPath: '/Users/dev/AIProjects/dsh-superagent', current: false })),
+  { id: 'ws-lone', title: 'check-cookie-scope-39c7e2b9a9ab', path: '/tmp/check-cookie-scope-39c7e2b9a9ab', mainPath: '/Users/dev/AIProjects/api-to-mcp', current: false },
 ];
 const style = document.createElement('style');
 style.textContent = styles + ' body{margin:0;background:#141518;color:#f3f4f6;font-family:-apple-system,BlinkMacSystemFont,sans-serif;--dsw-alias-bg-layer-1:#141518;--dsw-specific-bubble:#1f2023;--dsw-alias-border-l2:rgba(255,255,255,.12);--dsw-alias-label-primary:#f3f4f6;--dsw-alias-label-secondary:#a1a1aa;--dsw-alias-label-tertiary:#71717a;--dsw-alias-interactive-bg-hover:rgba(255,255,255,.08);--dsw-alias-brand-primary:#4D6BFE;--dsw-alias-state-error-primary:#f87171;--dsw-specific-menu:#1f2023;--dsw-specific-input-major:#2a2b30}';
@@ -522,7 +541,10 @@ function App() {
       subscribe={subscribe}
       close={close}
       loadState={async () => state as any}
-      loadWorkspaces={async () => workspaces}
+      loadWorkspaces={async () => window.english ? workspaces.map(item => ({
+        ...item, current: item.id === 'ws-ignore',
+        title: item.id === 'ws-ignore' ? 'A long custom workspace name to test wrapping-123456789abc' : item.title,
+      })) : workspaces}
       fork={async payload => { (window as any).forkCalls.push(payload); return { sessionId: 'child-99' }; }}
       openSession={id => (window as any).openedSessions.push(id)}
       t={t as any}
@@ -638,6 +660,19 @@ createRoot(root).render(<App />);
     assert.ok(triggerBox && menuBox && Math.abs(menuBox.width - triggerBox.width) <= 2,
       `menu width ${menuBox?.width} should match trigger width ${triggerBox?.width}`);
     await expect(wsMenu.getByRole('menuitemradio', { name: /dsh-harness-provider \(当前\)/ })).toHaveAttribute('aria-checked', 'true');
+    const rows = wsMenu.getByRole('menuitemradio');
+    assert.deepEqual(await rows.locator('.hp-option-name').allTextContents(), [
+      'dsh-harness-provider (当前)', 'dsh-superagent', 'polish-panel-display', 'review-accidental-send',
+      'check-1234', 'check-abcd', 'dsh-git-sidebar', 'design-pending-ignore', 'dsh-web-console', 'check-cookie-scope',
+    ]);
+    await expect(wsMenu.getByText('api-to-mcp', { exact: true })).toBeVisible();
+    const polish = rows.filter({ hasText: 'polish-panel-display' });
+    await expect(polish).toHaveAccessibleName('dsh-superagent / polish-panel-display');
+    await expect(polish).toHaveAttribute('title', '/Users/dev/AIProjects/dsh-superagent-worktrees/polish-panel-display-abc8ee27abdd');
+    await polish.hover();
+    const box = await dialog.boundingBox();
+    await page.screenshot({ path: '.cache/acceptance/fork-workspaces.png', animations: 'disabled',
+      clip: { ...box, height: menuBox.y + menuBox.height + 10 - box.y } });
     await page.keyboard.press('Escape');
     await expect(wsMenu).toBeHidden();
     await expect(dialog).toBeVisible();
@@ -645,9 +680,15 @@ createRoot(root).render(<App />);
     // Switch to another workspace via custom menu, single-turn context, and Claude Code
     await wsTrigger.click();
     await expect(wsMenu).toBeVisible();
-    await wsMenu.getByRole('menuitemradio', { name: /dsh-superagent/ }).click();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await polish.hover();
+    await page.screenshot({ path: '.cache/acceptance/fork-workspaces-mobile.png' });
+    await polish.click();
     await expect(wsMenu).toBeHidden();
-    await expect(wsTrigger).toContainText('dsh-superagent');
+    await expect(wsTrigger).toContainText('dsh-superagent / polish-panel-display');
+    await expect(dialog.getByText('~/AIProjects/dsh-superagent-worktrees/polish-panel-display-abc8ee27abdd')).toBeVisible();
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await dialog.screenshot({ path: '.cache/acceptance/fork-workspace-selected.png', animations: 'disabled' });
     await dialog.getByRole('button', { name: '仅当前轮次' }).click();
     await expect(dialog.getByText('仅带入本轮的提问与助手回复，不带更早的历史')).toBeVisible();
     await dialog.getByRole('button', { name: /Claude Code/ }).click();
@@ -669,11 +710,26 @@ createRoot(root).render(<App />);
     assert.deepEqual(forkCalls, [{
       sessionId: 'src-1',
       atSeq: 7,
-      workspaceId: 'ws-superagent',
+      workspaceId: 'ws-polish',
       scope: 'turn',
       harness: 'claude-code',
     }]);
     assert.deepEqual(opened, ['child-99']);
+
+    // Current linked checkout, custom title, English and a narrow light surface.
+    await page.evaluate(() => { window.english = true; });
+    await page.addStyleTag({ content: 'body { --dsw-specific-menu:#fff;--dsw-specific-input-major:#f4f4f6;--dsw-alias-label-primary:#18181c;--dsw-alias-label-secondary:#575760;--dsw-alias-label-tertiary:#676771;--dsw-alias-border-l2:#d6d6de;--dsw-alias-interactive-bg-hover:#eeeef2 }' });
+    await page.locator('#host-branch-btn').click();
+    const target = page.getByRole('button', { name: 'Target workspace' });
+    await expect(target).toContainText('dsh-git-sidebar / A long custom workspace name to test wrapping-123456789abc (Current)');
+    await target.click();
+    const menu = page.getByRole('menu', { name: 'Target workspace' });
+    await expect(menu.getByRole('menuitemradio').first()).toContainText('dsh-git-sidebar');
+    await expect(menu.getByRole('menuitemradio').nth(1)).toHaveAttribute('aria-checked', 'true');
+    await page.screenshot({ path: '.cache/acceptance/fork-workspaces-light.png', animations: 'disabled' });
+    for (const label of [target.locator('.hp-dispatch-select-label'), menu.locator('[aria-checked=true] .hp-option-name')]) {
+      assert.ok(await label.evaluate(el => el.scrollWidth <= el.clientWidth), '选中名称及当前标记不应被截断');
+    }
   } finally {
     await browser.close();
   }

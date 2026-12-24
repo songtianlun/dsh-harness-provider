@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { copyFile, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdtemp, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
@@ -31,6 +31,16 @@ async function snapshot(dir: string): Promise<string> {
     const tree = await git(dir, ['write-tree'], env);
     return await git(dir, ['commit-tree', tree, ...(head ? ['-p', head] : []), '-m', 'DSH delegation snapshot']);
   } finally { await rm(temp, { recursive: true, force: true }); }
+}
+
+/** Only registered checkout roots qualify. A .git file alone could also be a submodule. */
+export async function mainWorktreePath(cwd: string): Promise<string | undefined> {
+  try {
+    if (!(await stat(join(cwd, '.git'))).isFile()) return;
+    const list = await git(cwd, ['worktree', 'list', '--porcelain', '-z']);
+    const [main, ...linked] = list.split('\0\0').map(record => record.split('\0', 1)[0]);
+    if (main.startsWith('worktree ') && linked.includes(`worktree ${cwd}`)) return await realpath(main.slice(9));
+  } catch { /* Keep unavailable or stale workspaces selectable without guessing their parent. */ }
 }
 
 /** Whether `cwd` is inside a git repository, so an isolated worktree can be created. */

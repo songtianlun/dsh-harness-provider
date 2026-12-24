@@ -51,7 +51,7 @@ import { DelegationBridge, renameRequest, directoryRequest } from './delegation.
 import { completionProjection } from './completion-projection.js';
 import { TEAMMATE_REQUEST_PREFIX, TEAMMATE_TOOL, runTeamTool, teamEnabled, teamRequest, teammateRequest } from './team.js';
 import { workingDirectory } from './working-directory.js';
-import { createWorktree, ignoredFiles, isGitRepo, mergeWorktree, reviewWorktree, removeWorktree, worktreeChanged, worktreeContent } from './worktree.js';
+import { createWorktree, ignoredFiles, isGitRepo, mainWorktreePath, mergeWorktree, reviewWorktree, removeWorktree, worktreeChanged, worktreeContent } from './worktree.js';
 import { Config, defaultSettings, normalizeCustomHarnesses, settingsOf, type SettingsSource } from './settings.js';
 import { applyRestore, previewRestore, repository, restoreDiff, restorePosition, type RestorePlan } from './checkpoints.js';
 import { branchRecord } from './branch-context.js';
@@ -59,7 +59,7 @@ import { limitReset } from './dsh-runner.js';
 import { Workflows } from './workflows.js';
 export { Workflows, nextDaily } from './workflows.js';
 export { flowTemplate } from './remote.js';
-import { overlapSchema, workflowRequest, reviewRequest, continuationRequest, confirmRewindRequest, forkRequest, removeSubagentsRequest, rewindDiffRequest, rewindRequest } from './remote.js';
+import { overlapSchema, workflowRequest, reviewRequest, continuationRequest, confirmRewindRequest, forkRequest, workspacesRequest, removeSubagentsRequest, rewindDiffRequest, rewindRequest } from './remote.js';
 
 /** Keeps an edited handoff standing in for the records it replaced, while a rebuilt carry still covers all of them. */
 function keepHandoff(previous: Binding['carry'], carry: Binding['carry']): Binding['carry'] {
@@ -1296,10 +1296,17 @@ export class HarnessService extends TypertRemoteService {
 
   /** The registered projects; `current` marks the one holding the session. */
   async workspaces(raw: unknown) {
-    const { sessionId } = address.parse(raw);
+    const { sessionId, includeWorktrees } = workspacesRequest.parse(raw);
     await this.loadedAgent(sessionId);
-    return (this.ctx.get('workspaceRegistry')?.list() ?? []).map(workspace => ({ id: workspace.id as string, title: workspace.title, path: workspace.path,
+    const items = (this.ctx.get('workspaceRegistry')?.list() ?? []).map(workspace => ({ id: workspace.id as string, title: workspace.title, path: workspace.path,
       current: workspace.sessionIds.some(id => id === sessionId) }));
+    if (!includeWorktrees) return items;
+    // Bound concurrent Git processes even for large workspace registries.
+    const targets = [];
+    for (let i = 0; i < items.length; i += 8) {
+      targets.push(...await Promise.all(items.slice(i, i + 8).map(async item => ({ ...item, mainPath: await mainWorktreePath(item.path) }))));
+    }
+    return targets;
   }
 
   /**

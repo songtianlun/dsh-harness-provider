@@ -108,7 +108,8 @@ export const harnessesSchema = z.record(z.string(), z.object({ harness: selectio
 /** A model / thinking picked for one dispatched teammate; omitted fields follow the dispatch setting. */
 export const modelPick = z.object({ model: z.string().min(1).max(200).optional(), thinking: z.string().min(1).max(100).optional() }).strict();
 /** The Host's registered projects a session can link; `current` marks the one holding the session. */
-export const workspacesSchema = z.array(z.object({ id: z.string(), title: z.string(), path: z.string(), current: z.boolean() }));
+export const workspacesRequest = address.extend({ includeWorktrees: z.boolean().optional() });
+export const workspacesSchema = z.array(z.object({ id: z.string(), title: z.string(), path: z.string(), current: z.boolean(), mainPath: z.string().optional() }));
 /** Harness-internal subagents of the native session, oldest first: live, else as last seen before its idle process was reclaimed. */
 export const subagentsSchema = z.array(z.object({
   id: z.string(), parentId: z.string().nullable(), name: z.string(), task: z.string().nullable(), status: z.enum(['running', 'completed', 'failed', 'cancelled']),
@@ -222,7 +223,7 @@ export const descriptors: InvocationDescriptor[] = [
   ['models', modelsRequest, modelsSchema], ['dispatchModels', dispatchModelsRequest, modelsSchema], ['selectModel', modelRequest, stateSchema],
   ['selectThinking', thinkingRequest, stateSchema], ['selectPermission', permissionRequest, stateSchema], ['selectConfig', configRequest, stateSchema], ['linkProjects', linkRequest, stateSchema], ['directories', directoriesRequest, directoriesSchema],
   ['usage', address, usageSchema], ['harnesses', harnessesRequest, harnessesSchema], ['completions', harnessesRequest, completionsSchema], ['quota', quotaRequest, quotaSchema],
-  ['workspaces', address, workspacesSchema], ['fork', forkRequest, forkResultSchema],
+  ['workspaces', workspacesRequest, workspacesSchema], ['fork', forkRequest, forkResultSchema],
   ['workflow', workflowRequest, z.array(flowRow)],
   ['reports', address, z.array(reportSchema)], ['peerReview', reviewRequest, z.array(reviewerSchema)],
   ['handoff', address, handoffSchema], ['overlaps', address, overlapSchema],
