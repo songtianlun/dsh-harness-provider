@@ -31,7 +31,7 @@
 ## 前置条件
 
 - Node.js 22 或更高版本。
-- 使用 DSH 0.1.7-rc.2 的 Web Profile，或 DSH 0.2.0-rc.1 / 0.2.0-rc.2 / 0.2.1-rc.2 / 0.2.1-rc.3 / 0.2.1-rc.5 / 0.2.2-rc.1 / 0.2.2-rc.2 / 0.2.2-rc.3 / 0.2.2-rc.5 / 0.3.0-rc.1 / 0.3.0-rc.2 / 0.3.0-rc.3 / 0.3.0-rc.4 桌面版。本插件按这些版本的消息来源、工具结果、预设注册表和实时配置接口构建。各版本的验证范围见 [实现状态](docs/implementation-status.md)。
+- 使用 DSH 0.1.7-rc.2 的 Web Profile，或 DSH 0.2.0-rc.1 / 0.2.0-rc.2 / 0.2.1-rc.2 / 0.2.1-rc.3 / 0.2.1-rc.5 / 0.2.2-rc.1 / 0.2.2-rc.2 / 0.2.2-rc.3 / 0.2.2-rc.5 / 0.3.0-rc.1 / 0.3.0-rc.2 / 0.3.0-rc.3 / 0.3.0-rc.4 / 0.3.0-rc.5 桌面版。本插件按这些版本的消息来源、工具结果、预设注册表和实时配置接口构建。各版本的验证范围见 [实现状态](docs/implementation-status.md)。
 - 已安装并完成登录或环境配置的 [Codex CLI](https://developers.openai.com/codex/cli/)、[Claude Code CLI](https://docs.anthropic.com/en/docs/claude-code/overview)（或托管 Claude Code 的 `reclaude`），或 [Devin CLI](https://docs.devin.ai/cli/acp/jetbrains)，或支持原生 `acp` 子命令的 Antigravity CLI（`agy`），或 [Pi](https://github.com/earendil-works/pi)（可直接使用 DSH 外部模型，或另行配置 Pi 自己的服务商）（`npm i -g @earendil-works/pi-coding-agent`，`pi` v0.81.0 及以上）。
 
 ## 安装
