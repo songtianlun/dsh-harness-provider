@@ -33,7 +33,7 @@ import type {} from '@deepseek-ai/dsh-session-query';
 import type {} from '@deepseek-ai/dsh-commands';
 import type { CommandDescriptor, CommandExecution, CommandSubmitAttachment } from '@deepseek-ai/dsh-commands/types';
 import type {} from '@deepseek-ai/dsh-session-reference';
-import type { HarnessPlugin, HarnessSession, HarnessSubagent, HostCommand } from './contracts.js';
+import type { HarnessPlugin, HarnessSession, HarnessSubagent, HostCommand, HarnessModel } from './contracts.js';
 import { BUILTIN_EXTERNAL_HARNESSES, isFullAccessOnly, harnessModelRefSchema, harnessThinkingOptionIdSchema, harnessPermissionModeIdSchema, supportsModelConfig, type HarnessAccountSnapshot } from './contracts.js';
 import { z } from 'zod';
 import { Bindings, DISCUSSION_PERMISSION, type Binding, type StashedHarness } from './bindings.js';
@@ -277,6 +277,31 @@ export function nativeSubagent(child: { id: string; parentId: string | null; lab
 /** The application's root context: `ctx[Context.root]` since cordis 4.2, `ctx.root` before (desktop 0.2.2); each key throws on the other version. */
 export function rootContext(ctx: Context, key: PropertyKey = (Context as { root?: symbol }).root ?? 'root'): Context {
   return (ctx as unknown as Record<PropertyKey, Context | undefined>)[key] ?? ctx;
+}
+
+/** The Baidu DSH models of a catalog by ref id, each mapped to the name the gateway lists it under. */
+function baiduModelNames(models: HarnessModel[]): Map<string, string> {
+  const names = new Map<string, string>();
+  for (const model of models) {
+    if (!isDshModel(model.ref)) continue;
+    try {
+      const [provider, id] = dshModelRoute(model.ref.id);
+      if (provider === 'baidu-oneapi') names.set(model.ref.id, id);
+    } catch { /* Ignore malformed external refs in adapter catalogs. */ }
+  }
+  return names;
+}
+
+/**
+ * A Baidu model the account directory does not list is treated as retired and hidden; `keep` is the one ref a session
+ * already runs on. A directory that could not be read (or listed nothing) says nothing about any model, so none is hidden.
+ */
+function directoryModels(models: HarnessModel[], names: Map<string, string>, available: Set<string> | null, keep?: string): HarnessModel[] {
+  if (!available) return models;
+  return models.filter(model => {
+    const name = names.get(model.ref.id);
+    return name === undefined || available.has(name) || model.ref.id === keep;
+  });
 }
 
 export class HarnessService extends TypertRemoteService {
@@ -2191,28 +2216,20 @@ export class HarnessService extends TypertRemoteService {
     if ('error' in inspection) return { ...empty, error: inspection.error };
     const { catalog } = inspection;
     const kind = this.kindOf(binding.harness);
-    const baiduModels = new Map<string, string>();
-    for (const model of catalog.models) {
-      if (!isDshModel(model.ref)) continue;
-      try {
-        const [provider, id] = dshModelRoute(model.ref.id);
-        if (provider === 'baidu-oneapi') baiduModels.set(model.ref.id, id);
-      } catch { /* Ignore malformed external refs in adapter catalogs. */ }
-    }
+    const baiduModels = baiduModelNames(catalog.models);
     const oneApiQuota = this.metaOf(binding.harness)?.oneApiQuota;
     const [metadata, baiduMetadata] = await Promise.all([
       this.metaOf(binding.harness)?.modelMetadata?.(binding.cwd).catch(() => parseOneApiModelMetadata(null)) ?? this.billingMetadata(() => oneApiQuota && (binding.harness === 'ducc' || binding.harness === 'ducx')
         ? this.baiduModelCredentials() : oneApiQuota?.credentials()),
       baiduModels.size ? this.billingMetadata(() => this.baiduModelCredentials(), true) : parseOneApiModelMetadata(null),
     ]);
-    // A Baidu model the account directory no longer offers is retired: hide it, unless this session is bound to it.
-    const models = catalog.models.filter(model => {
-      const name = baiduModels.get(model.ref.id);
-      return name === undefined || !baiduMetadata.available || baiduMetadata.available.has(name) || model.ref.id === binding.model?.id;
-    });
+    // A Baidu model the account directory no longer lists is retired: hidden, unless this session is bound to it.
+    const models = directoryModels(catalog.models, baiduModels, baiduMetadata.available, binding.model?.id);
     const defaultId = catalog.defaultModel?.id;
-    const fallback = defaultId !== undefined ? models.find(model => model.ref.id === defaultId) : undefined;
-    const current = models.find(model => model.ref.id === binding.model?.id) ?? fallback;
+    const fallback = defaultId !== undefined ? catalog.models.find(model => model.ref.id === defaultId) : undefined;
+    // The default is dropped only when this filter retired it; a default the adapter never listed still shows its id.
+    const retiredDefault = fallback !== undefined && !models.includes(fallback);
+    const current = models.find(model => model.ref.id === binding.model?.id) ?? models.find(model => model.ref.id === defaultId);
     const allowed = current?.supportedThinkingOptionIds ?? catalog.thinkingOptions.map(option => option.id);
     const defaultThinking = current?.defaultThinkingOptionId ?? catalog.defaultThinkingOptionId;
     return {
@@ -2230,7 +2247,7 @@ export class HarnessService extends TypertRemoteService {
         return { id: model.ref.id, label: model.label, resolved: model.resolvedModelLabel ?? null, thinkingOptionIds: model.supportedThinkingOptionIds ?? null,
           ...(model.billingLabel ? { billingLabel: model.billingLabel } : {}), ...(multiplier !== undefined ? { billingMultiplier: multiplier } : {}), ...(status ? { modelStatus: status } : {}) };
       }),
-      defaultModel: fallback ? { id: defaultId, label: fallback.label, resolved: fallback.resolvedModelLabel ?? null } : null,
+      defaultModel: defaultId !== undefined && !retiredDefault ? { id: defaultId, label: fallback?.label ?? defaultId, resolved: fallback?.resolvedModelLabel ?? null } : null,
       thinkingOptions: catalog.thinkingOptions.map(option => ({ id: option.id, label: option.label })),
       defaultThinkingOptionId: defaultThinking && allowed.includes(defaultThinking) ? defaultThinking : null,
       permissionModes: isFullAccessOnly(kind) ? [{ id: 'default', label: '完全访问', dangerous: true }] : (inspection.permissionModes?.modes ?? []).map(mode => ({ id: mode.id, label: mode.label, dangerous: mode.dangerous === true || (kind === 'devin' && mode.id === 'bypass') || (kind === 'workbuddy' && ['fullAccess', 'bypassPermissions'].includes(mode.id)) })),
@@ -2310,6 +2327,18 @@ export class HarnessService extends TypertRemoteService {
   }
 
   /**
+   * The models a Harness offers once the account directory has been consulted: a Baidu model it does not list is hidden,
+   * while a directory that could not be read (or listed nothing) says nothing about any model. The session menu, the
+   * Lead's dispatch list and the start check share this, so all three offer the same models.
+   */
+  private async offeredModels(models: HarnessModel[]): Promise<HarnessModel[]> {
+    const names = baiduModelNames(models);
+    if (!names.size) return models;
+    const { available } = await this.billingMetadata(() => this.baiduModelCredentials(), true);
+    return directoryModels(models, names, available);
+  }
+
+  /**
    * What a session starts on without a pick: for a dispatched one its dispatch setting, field by field over the Harness's own
    * config, whose thinking follows only its own model; otherwise the Harness config alone.
    */
@@ -2325,12 +2354,14 @@ export class HarnessService extends TypertRemoteService {
     const name = this.labelOf(harness);
     const catalog = await this.catalog({ version: 1, sessionId: '', harness, cwd, locked: false });
     if ('error' in catalog) throw new Error(catalog.error);
-    if (pick.model && !catalog.models.some(model => model.ref.id === pick.model)) {
-      throw new Error(`${name} 没有模型 ${pick.model}；可用模型：${catalog.models.map(model => model.ref.id).join('、') || '无'}`);
+    const models = await this.offeredModels(catalog.models);
+    if (pick.model && !models.some(model => model.ref.id === pick.model)) {
+      throw new Error(`${name} 没有模型 ${pick.model}；可用模型：${models.map(model => model.ref.id).join('、') || '无'}`);
     }
     const defaults = this.startingDefaults(harness, dispatch);
-    const modelId = pick.model ?? (defaults.model && catalog.models.some(model => model.ref.id === defaults.model) ? defaults.model : undefined);
-    const entry = catalog.models.find(model => model.ref.id === (modelId ?? catalog.defaultModel?.id));
+    const modelId = pick.model ?? (defaults.model && models.some(model => model.ref.id === defaults.model) ? defaults.model : undefined);
+    // Without a pick the Harness still starts on its own default, so that default's thinking levels apply even when it is retired.
+    const entry = (modelId ? models : catalog.models).find(model => model.ref.id === (modelId ?? catalog.defaultModel?.id));
     const allowed: string[] = catalog.thinkingOptions.map(option => option.id).filter(id => !entry?.supportedThinkingOptionIds || entry.supportedThinkingOptionIds.includes(id));
     if (pick.thinking && !allowed.includes(pick.thinking)) {
       throw new Error(`${name} 的模型 ${entry?.ref.id ?? '默认模型'} 不支持推理强度 ${pick.thinking}；可用推理强度：${allowed.join('、') || '无'}`);
@@ -2353,7 +2384,8 @@ export class HarnessService extends TypertRemoteService {
         .catch(error => ({ error: error instanceof Error ? error.message : String(error) }));
       if ('error' in catalog) return [harness, { error: catalog.error }];
       const levels = catalog.thinkingOptions.map(option => option.id);
-      return [harness, { models: catalog.models.map(model => ({ id: model.ref.id, label: model.label,
+      const models = await this.offeredModels(catalog.models);
+      return [harness, { models: models.map(model => ({ id: model.ref.id, label: model.label,
         thinking: model.supportedThinkingOptionIds ? levels.filter(id => model.supportedThinkingOptionIds!.includes(id)) : levels })) }];
     }))]);
   }

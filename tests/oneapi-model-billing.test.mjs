@@ -13,6 +13,7 @@ import { modelRef } from '../dist/acp-adapter.js';
 import { HarnessService, inject } from '../dist/dsh.js';
 import { dshModelId } from '../dist/claude-dsh-models.js';
 import { defaultSettings } from '../dist/settings.js';
+import { parseOneApiModelMetadata } from '../dist/oneapi-quota.js';
 
 const available = {
   success: true,
@@ -240,16 +241,11 @@ test('百度原生与 Harness 外部模型用完整目录补齐倍率，账号�
   assert.equal(quota.multipliers['GLM-5.3-Flash'], 0.2, '不能用全量目录覆盖账号明确返回的倍率');
   const catalog = await h.dispatchModels({ harness: 'codex' });
   assert.deepEqual(catalog.models.map(model => model.billingMultiplier), [0.5, undefined], '账号目录没有的 Kimi-K2.7-Code 和 unknown 不展示');
+  assert.deepEqual(catalog.models.map(model => model.id), [dshModelId('baidu-oneapi', 'ERNIE-Light-DT-1.0'), dshModelId('other', 'ERNIE-Light-DT-1.0')], '其它提供商的同名模型不受影响');
   assert.equal(supplements, 1); assert.equal(accountRequests, 1, '两个菜单共享倍率缓存');
+  directory = { success: true, data: [] }; h.modelMetadata.clear();
+  assert.equal((await h.dispatchModels({ harness: 'codex' })).models.length, 4, '空目录说明不了哪些模型缺席，不能把全部模型当作缺席');
   directory = available; h.modelMetadata.clear();
-  const hidden = await h.dispatchModels({ harness: 'codex' });
-  assert.deepEqual(hidden.models.map(model => model.id), [dshModelId('other', 'ERNIE-Light-DT-1.0')], '账号目录不再提供的百度模型不展示');
-  h.runner = { live: new Map() };
-  h.bindings.read = async () => ({ harness: 'codex', model: { id: dshModelId('baidu-oneapi', 'unknown') } });
-  assert.deepEqual((await h.models({ sessionId: 'bound' })).models.map(model => model.id), [dshModelId('baidu-oneapi', 'unknown'), dshModelId('other', 'ERNIE-Light-DT-1.0')],
-    '会话已绑定的模型仍显示');
-  h.bindings.read = async () => undefined;
-  h.modelMetadata.clear();
   h.comateModelMetadata = async () => { throw new Error('目录暂不可用'); };
   const fallback = await h.quota({ sessionId: 'native' });
   assert.equal(fallback.multipliers['GLM-5.3-Flash'], 0.2);
@@ -264,6 +260,58 @@ test('百度原生与 Harness 外部模型用完整目录补齐倍率，账号�
   t.mock.method(globalThis, 'fetch', async () => new Response('{}', { status: 503 }));
   h.modelMetadata.clear();
   assert.equal((await h.dispatchModels({ harness: 'codex' })).models.length, 4, '目录读取失败时保留全部模型');
+});
+
+test('默认模型不在选项列表时仍显示它的 ID', async () => {
+  const h = Object.create(HarnessService.prototype);
+  h.bindings = { read: async () => undefined, readDefaults: async () => ({}) };
+  h.ctx = { get: () => undefined };
+  h.modelMetadata = new Map(); h.quotas = new Map(); h.settings = defaultSettings;
+  h.adapters = { codex: {} }; h.registryMetadata = {};
+  h.inspection = async () => ({ catalog: { models: [{ ref: { id: 'listed' }, label: 'Listed' }], defaultModel: { id: 'configured' }, thinkingOptions: [] } });
+  // Ducx 配置的模型不在 Comate 目录时不会被补进列表，界面仍要说明默认用哪个模型。
+  assert.deepEqual((await h.dispatchModels({ harness: 'codex' })).defaultModel, { id: 'configured', label: 'configured', resolved: null });
+});
+
+test('账号目录缺席的百度模型：会话菜单保留已绑定模型，派发列表与启动校验不再提供', async t => {
+  const h = Object.create(HarnessService.prototype);
+  h.baiduCredentials = async () => ({ baseURL: 'https://baidu.test', username: 'alice', token: 'login' });
+  h.nativeRoute = async () => ({ baseURL: 'https://baidu.test/v1', apiKey: 'model-key' });
+  h.agent = async () => ({ session: { header: { cwd: '/tmp' } } });
+  h.bindings = { read: async () => undefined, readDefaults: async () => ({}) };
+  h.ctx = { get: () => undefined };
+  h.modelMetadata = new Map(); h.quotas = new Map(); h.settings = () => ({ ...defaultSettings(), dispatchModels: { codex: { model: dshModelId('baidu-oneapi', 'Kimi-K2.7-Code') } } });
+  h.adapters = { codex: {} }; h.registryMetadata = {}; h.runner = { live: new Map() };
+  const listed = dshModelId('baidu-oneapi', 'GLM-5.3-Flash'), retired = dshModelId('baidu-oneapi', 'Kimi-K2.7-Code');
+  h.inspection = async () => ({ catalog: { models: [listed, retired].map(id => ({ ref: { id }, label: id })), defaultModel: { id: listed }, thinkingOptions: [] } });
+  h.comateModelMetadata = async () => parseOneApiModelMetadata(null);
+  t.mock.method(globalThis, 'fetch', async url => new Response(JSON.stringify(String(url).endsWith('/available_models') ? available : { success: true, data: {} })));
+  // 菜单：目录里有 GLM-5.3-Flash，Kimi-K2.7-Code 不展示；会话已绑定它时仍显示。
+  assert.deepEqual((await h.dispatchModels({ harness: 'codex' })).models.map(model => model.id), [listed]);
+  h.bindings.read = async () => ({ harness: 'codex', model: { id: retired } });
+  assert.deepEqual((await h.models({ sessionId: 'bound' })).models.map(model => model.id), [listed, retired], '会话已绑定的模型仍显示');
+  h.bindings.read = async () => undefined;
+  // Lead 的派发列表与菜单一致。
+  assert.deepEqual((await h.delegationModels('lead')).codex.models.map(model => model.id), [listed], '派发列表不再提供缺席模型');
+  // 启动校验：显式指定缺席模型报错，派发设置里保存的缺席模型退回默认。
+  await assert.rejects(h.startingModel('codex', '/tmp', { model: retired }), /没有模型/);
+  assert.deepEqual(await h.startingModel('codex', '/tmp', {}, true), { model: undefined, thinking: undefined });
+});
+
+test('默认模型被账号目录过滤隐藏时不再返回', async t => {
+  const h = Object.create(HarnessService.prototype);
+  h.baiduCredentials = async () => ({ baseURL: 'https://baidu.test', username: 'alice', token: 'login' });
+  h.nativeRoute = async () => ({ baseURL: 'https://baidu.test/v1', apiKey: 'model-key' });
+  h.bindings = { read: async () => undefined, readDefaults: async () => ({}) };
+  h.ctx = { get: () => undefined };
+  h.modelMetadata = new Map(); h.quotas = new Map(); h.settings = defaultSettings;
+  h.adapters = { codex: {} }; h.registryMetadata = {};
+  const retired = dshModelId('baidu-oneapi', 'Kimi-K2.7-Code');
+  h.inspection = async () => ({ catalog: { models: [{ ref: { id: retired }, label: 'Kimi-K2.7-Code' }], defaultModel: { id: retired }, thinkingOptions: [] } });
+  h.comateModelMetadata = async () => parseOneApiModelMetadata(null);
+  t.mock.method(globalThis, 'fetch', async url => new Response(JSON.stringify(String(url).endsWith('/available_models') ? available : { success: true, data: {} })));
+  // 默认模型仍能调用时，界面不能把它当作默认。
+  assert.equal((await h.dispatchModels({ harness: 'codex' })).defaultModel, null);
 });
 
 test('百度完整倍率补全不向其它网关发送 Comate 认证', async t => {

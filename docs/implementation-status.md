@@ -1,5 +1,13 @@
 # Harness 能力补齐
 
+## 兼容 DSH 0.3.0-rc.5（2026-12-24，插件 0.2.15）
+
+- `295fe0d` 为 9 个 DSH peer 追加精确版本 `0.3.0-rc.5`；桌面版内置的 Cordis `4.2.1` 和 Schemastery `3.20.1` 已在支持范围内。本次把插件版本升到 0.2.15，与 0.2.14（不接受 rc.5）区分。
+- 在 rc.5 桌面安装包（`app.asar`，以桌面版 Electron 的 Node 模式加载）里实际加载核对了 rc.4 记录列出的全部宿主值导入，均存在；客户端 inject 列表的 9 个包均为 `0.3.0-rc.5` 且保留 `./client` 导出。未在桌面版中重装插件做界面核对。
+- 百度模型菜单：2026-12-24 用当前会话的网关令牌请求 `oneapi-comate.baidu-int.com`，账号目录（`available_models`）列出 27 个模型；DSH 配置的 36 个百度模型中有 16 个不在目录里。对这 16 个各发一条最短请求，6 个返回 200（`ERNIE-Light-DT-1.0`、`gpt-6-astra`、`gpt-6.2-astra`、`ERNIE-5.5-Flash-Preview`、`gpt-6-luna`、`DeepSeek-V4-Flash`），10 个返回 503“暂无可用渠道”。账号目录并不等于可用清单。经确认，Harness 模型菜单、Lead 的派发模型列表和启动队友时的模型校验都不提供账号目录缺席的百度模型（会话已绑定的除外）。本机 Ducc 登录令牌已过期（401），完整目录（`models/all`）的 Comate 认证同样被拒，未参与本次核对。
+- 参考仓库检出 `dsh-v0.3.0-rc.5` 并按其 engines 用 Node 24.22.3 构建 `lib/` 后，`npm run typecheck` 与构建通过（rc.4 记录中的类型落后错误消失）。构建时需清掉 pnpm 缓存的旧 `@botiverse/oar` 补丁目录，否则补丁不会重新应用；`native/system` 的 `system.node` 取自 rc.5 安装包。
+- 全量测试：Node 22 下 522 项 493 通过、26 失败、1 取消、2 跳过；Node 24 下 544 项 517 通过、25 失败、2 跳过。两边各有 21 个失败来自本机 git 2.39.3 不支持 `git merge-tree --merge-base`（需 2.40+，检查点和 worktree 合并都用到）；Homebrew 因 Xcode 命令行工具过旧、conda 因证书校验失败，均未能装上新版 git。其余失败：worktree 审阅预测冲突与 Team worktree 合并回主目录（`agent-team`）同样走 `merge-tree --merge-base`；Node 22 下 rc.5 宿主用到的 `node:zlib` `createZstdCompress` 不存在，真实宿主全栈用例和 `dsh-runner` 等文件无法加载（Node 24 下 `dsh-runner` 23 项全过）；Node 24 下两个 Codex ACP 用例中 Codex app-server 启动即以退出码 1 结束（原因未查明），同样用例在 Node 22 下单独运行通过。OpenCode 用例在 Node 22 全量并发时失败、单独运行通过；`team-idle-teammate` 在 Node 22 下超时，Node 24 下通过。
+
 ## 兼容 DSH 0.3.0-rc.4（2026-12-18，插件 0.2.14）
 
 - 9 个 DSH peer 追加精确版本 `0.3.0-rc.4`，仍拒绝 rc.5。桌面版内置的 Cordis `4.2.1` 和 Schemastery `3.20.1` 已在支持范围内。新断言在旧清单上失败（rc.4 被拒、4.2.1 缺失），更新后 8 项清单测试通过。

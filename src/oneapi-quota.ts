@@ -173,7 +173,7 @@ export function parseOneApiModelMultipliers(raw: unknown): Map<string, number> {
   return rates;
 }
 
-/** `available` lists the account directory's models; null when no directory could be read, so nothing may be treated as absent from it. */
+/** `available` lists the account directory's models; null when no directory with a readable model was returned, so nothing may be treated as absent from it. */
 export type OneApiModelMetadata = { multipliers: Map<string, number>; statuses: Map<string, ModelStatus>; available: Set<string> | null };
 const statusModel = z.object({ model: z.string().min(1), model_status: z.object({
   status: modelStatusSchema.shape.status.catch('gray'), updated_at: z.string().optional().catch(undefined),
@@ -188,7 +188,8 @@ export function parseOneApiModelMetadata(raw: unknown): OneApiModelMetadata {
     statuses.set(model.data.model, { status: model.data.model_status?.status ?? 'gray',
       ...(model.data.model_status?.updated_at ? { updatedAt: model.data.model_status.updated_at } : {}) });
   }
-  return { multipliers: parseOneApiModelMultipliers(raw), statuses, available: body.success && body.data.success ? available : null };
+  // A directory with no readable model is a gateway fault, not evidence that every model is absent.
+  return { multipliers: parseOneApiModelMultipliers(raw), statuses, available: available.size ? available : null };
 }
 
 /** The same gateway response supplies prices and model health. */
