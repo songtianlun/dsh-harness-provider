@@ -494,11 +494,12 @@ test('the Harness settings page follows Agent presets in Settings and renders th
  assert.equal((html.match(/class="hp-set-reset"[^>]*>(<svg.*?<\/svg>)?settingsReset</g)??[]).length,1,'only the overridden field offers a reset');
  assert.match(html,/role="switch" aria-checked="false" aria-label="setting.sidebarAgentBoard"/);
  assert.match(html,/role="switch" aria-checked="false" aria-label="setting.progressFeedback"/);
- // Two settings switches in Sessions (sidebarAgentBoard + progressFeedback; debug output waits in the folded Advanced group),
+ assert.match(html,/role="switch" aria-checked="(?:true|false)" aria-label="setting.autoResume"/);
+ // Three settings switches in Sessions (autoResume + sidebarAgentBoard + progressFeedback; debug output waits in the folded Advanced group),
  // one "shown" switch per built-in Harness and one dispatch switch per Harness, DSH native included.
  assert.doesNotMatch(html,/setting\.acpStderr/);
  const builtinCount = 1 + BUILTIN_EXTERNAL_HARNESSES.length;
- assert.equal((html.match(/role="switch"/g)??[]).length,2 + 2 * builtinCount);
+ assert.equal((html.match(/role="switch"/g)??[]).length,3 + 2 * builtinCount);
  assert.equal((html.match(/aria-label="dispatchEnabled"/g)??[]).length,builtinCount);
  assert.match(html,/placeholder="OpenCode"/);
  assert.match(html,/placeholder="WorkBuddy"/);

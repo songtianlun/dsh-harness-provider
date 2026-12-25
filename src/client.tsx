@@ -166,6 +166,8 @@ const zh = {
   builtinName: '{name} 显示名称', builtinShown: '在选择列表中显示 {name}',
   'setting.customHarnessOverrides': '自定义 Harness', 'setting.customHarnessOverrides.hint': '修改 customHarnesses 中各项的显示名称、新会话或切换时使用的模型、推理强度和权限，以及是否在选择列表中显示，保存后立即生效；名称留空即沿用 YAML。颜色跟随同底座的内置 Harness。',
   customHarnessYaml: '新增、删除，以及启动命令、参数、环境变量、配置目录、DSH 外部模型和 OneAPI 额度只能在 YAML 中修改。',
+  'setting.autoResume': '额度用尽后自动续跑', 'setting.autoResume.hint': '回合因额度用尽结束且能确定恢复时间时（如 Antigravity 的「Resets in 2h40m」），自动安排一次续跑；可在「会话工具」中取消，发送新消息也会取消。',
+  'setting.autoResumeDelayMinutes': '续跑等待', 'setting.autoResumeDelayMinutes.hint': '额度恢复后再等待该时长才续跑，避免恢复时间略有偏差时再次失败。',
   'setting.idleCloseSeconds': '空闲回收', 'setting.idleCloseSeconds.hint': '会话不在屏幕上且空闲超过该时长后关闭原生进程，下一轮按原生会话恢复；仍有后台任务时保留。',
   'setting.dispatchModels': '派发默认设置', 'setting.dispatchModels.hint': '关闭后 Lead 不能派出该 Harness 的队友。开启时，队友未指定模型就使用这里的模型和推理强度，并按这里的权限启动；未设置的项跟随上方该 Harness 的设置。', menuPermission: '权限', pickHarness: '跟随 Harness 设置', 'preset.read-only': '只读', 'preset.workspace-write': '工作区可写', 'preset.danger-full-access': '完全访问', dispatchEnabled: '允许派出 {name}',
   dispatchConfirmTitle: '确认派出队友', dispatchConfirmTask: '任务分工', dispatchConfirmHarness: '选择 Harness', dispatchConfirmRecommended: '推荐',
@@ -180,7 +182,7 @@ const zh = {
   cacheHits: '缓存读取', checkPassed: '通过', taskTemplate: '目标\n\n已完成\n\n待办与约束\n\n验证证据\n',
   reportTitle: '轮次报告与用量', reportNone: '暂无可用的轮次记录', reportUnknown: '未记录', testsLabel: '验证命令', reviewTitle: '多模型只读评审', reviewStart: '用上方问题发起双评审', reviewHint: '分别创建 Codex 和 Claude Code 只读旁聊。汇总时另开一次 Codex 旁聊。', tooLong: '内容过长：{n} / {max} 字符', reviewRefresh: '刷新结果', reviewSum: '汇总共识与分歧', allModels: '全部模型', reportFiles: '期间文件变化', reportTurn: '第 {n} 轮', reportOK: '完成', reportFailed: '失败', reportRunning: '进行中', reportStop: '中断',
   transfer: '交接预览', transferNow: '确认交接', overlap: '文件范围重叠', notifyOwner: '通知 {name}', notifyTeam: '将提醒放进草稿', transferHint: '可编辑交接内容。目标将使用新的原生上下文，权限按目标设置。', summary: '任务摘要',
-  resumeOnce: '本次恢复后继续', cancelResume: '取消续跑', resetTime: '额度预计恢复，重启后计划失效', quoteHint: '选中文字后打开，或在此粘贴要引用的内容',
+  resumeOnce: '本次恢复后继续', cancelResume: '取消续跑', resetTime: '续跑时间（重启 DSH 后失效）', quoteHint: '选中文字后打开，或在此粘贴要引用的内容',
   sideChat: '只读旁聊', sideChatHint: '共享当前目录，只读分析，不会修改主会话。', quoteSelection: '引用选段', quoteParent: '带回主会话', quoteFailed: '无法插入，请保留选段并重试', toolsMenu: '会话工具',
   forkDialogScope: '上下文范围', forkDialogScopeAll: '全部上下文', forkDialogScopeTurn: '仅当前轮次',
   forkDialogScopeAllHint: '带入至此轮的全部上下文（与默认分支行为一致）',
@@ -267,6 +269,8 @@ const en: Record<keyof typeof zh,string> = {
   builtinName:'{name} display name', builtinShown:'Show {name} in choices',
   'setting.customHarnessOverrides':'Custom Harnesses', 'setting.customHarnessOverrides.hint':'Change the display name of each customHarnesses entry, the model, effort and permissions a new session or a switch starts in, and its visibility; changes apply at once, and an empty name keeps the YAML one. The color follows the built-in Harness of the same kind.',
   customHarnessYaml:'Adding or removing entries, and their command, args, env, config directory, DSH external models and OneAPI quota, stay YAML-only.',
+  'setting.autoResume':'Auto-continue after limit', 'setting.autoResume.hint':'When a turn ends on a usage limit with a known reset (e.g. Antigravity\'s "Resets in 2h40m"), plans one continuation; cancel it from Session tools, or by sending a new message.',
+  'setting.autoResumeDelayMinutes':'Continue delay', 'setting.autoResumeDelayMinutes.hint':'Waits this long after the reset before continuing, in case the stated reset is slightly off.',
   'setting.idleCloseSeconds':'Idle close', 'setting.idleCloseSeconds.hint':'An off-screen session idle this long closes its native process and resumes on the next turn; background tasks keep it open.',
   'setting.dispatchModels':'Dispatch defaults', 'setting.dispatchModels.hint':'A Lead cannot dispatch a Harness switched off. When on, teammates started without a model pick use the model and effort here and start in the permissions here; anything unset follows that Harness\'s setting above.', menuPermission:'Permissions', pickHarness:'Follow Harness setting', 'preset.read-only':'Read only', 'preset.workspace-write':'Workspace write', 'preset.danger-full-access':'Full access', dispatchEnabled:'Allow dispatching {name}',
   dispatchConfirmTitle:'Confirm teammate dispatch', dispatchConfirmTask:'Task', dispatchConfirmHarness:'Harness', dispatchConfirmRecommended:'Suggested',
@@ -281,7 +285,7 @@ const en: Record<keyof typeof zh,string> = {
   cacheHits: 'Cache read', checkPassed: 'Passed', taskTemplate: 'Goal\n\nProgress\n\nNext steps and constraints\n\nEvidence\n',
   reportTitle: 'Turn reports and usage', reportNone: 'No recorded turns', reportUnknown: 'Unavailable', testsLabel: 'Checks', reviewTitle: 'Independent read-only review', reviewStart: 'Ask both reviewers', reviewHint: 'Starts separate Codex and Claude Code read-only chats. Summarizing uses an additional Codex chat.', tooLong: 'Too long: {n} / {max} characters', reviewRefresh: 'Refresh', reviewSum: 'Summarize agreements and differences', allModels: 'All models', reportFiles: 'File changes during turn', reportTurn: 'Turn {n}', reportOK: 'Completed', reportFailed: 'Failed', reportRunning: 'Running', reportStop: 'Interrupted',
   transfer: 'Preview handoff', transferNow: 'Hand off', overlap: 'Overlapping files', notifyOwner: 'Notify {name}', notifyTeam: 'Quote warning', transferHint: 'Edit the handoff. The new session uses the target permissions.', summary: 'Task summary',
-  resumeOnce: 'Continue once after reset', cancelResume: 'Cancel continuation', resetTime: 'Quota reset. Restart cancels the plan', quoteHint: 'Select text before opening, or paste an excerpt here',
+  resumeOnce: 'Continue once after reset', cancelResume: 'Cancel continuation', resetTime: 'Continues at (lost on restart)', quoteHint: 'Select text before opening, or paste an excerpt here',
   sideChat: 'Read-only side chat', sideChatHint: 'Read-only analysis in this directory. Leaves the original chat unchanged.', quoteSelection: 'Quote selection', quoteParent: 'Quote in main chat', quoteFailed: 'Could not insert. Keep the selection and retry.', toolsMenu: 'Session tools',
   forkDialogScope:'Context scope', forkDialogScopeAll:'All context', forkDialogScopeTurn:'This turn only',
   forkDialogScopeAllHint:'Carries all conversation context up through this turn (default behavior)',
@@ -2302,6 +2306,8 @@ export function HarnessSettingsSection({ useHarnessSettings, form, loadAvailable
         onChange={next => settle('customHarnessOverrides', form.set('customHarnessOverrides', next).then((ok: boolean) => { if (ok) refreshHarnesses(); return ok; }))} />, 'wide',
         <p className="hp-set-note"><Info />{t('customHarnessYaml')}</p>)}
       {row('idleCloseSeconds', number('idleCloseSeconds'))}
+      {row('autoResume', toggle('autoResume'))}
+      {row('autoResumeDelayMinutes', number('autoResumeDelayMinutes'))}
       {row('sidebarAgentBoard', toggle('sidebarAgentBoard'))}
       {row('progressFeedback', toggle('progressFeedback'))}
       {row('progressFeedbackText', <DraftInput multiline value={value.progressFeedbackText ?? ''} label={label('progressFeedbackText')} disabled={disabled || !value.progressFeedback}

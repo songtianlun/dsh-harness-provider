@@ -16,6 +16,7 @@
   - 侧边栏 Antigravity 图标替换为官方矢量图形与四色渐变（已关闭会话自动回退为单色灰）。
   - 适配本机 `agy` 权限目录回退，并为 `--dangerously-skip-permissions` 提供清晰的「跳过审批」选项与说明。
 - **上下文圆环去重**：从 DSH 原生中途切换到外部 Harness 时，自动隐藏宿主重复的原生上下文圆环，仅展示当前外部 Harness 的真实占用率。
+- **额度用尽自动续跑**：识别额度用尽（含 Antigravity「Individual quota reached … Resets in 2h40m」），默认在恢复后再等 5 分钟自动续跑一次；可在设置中关闭或调整等待时长，并可在「会话工具」中取消，发送新消息也会取消。
 - **设置页开源信息与 npm 自动发布**：设置页底部新增「开源信息」卡片（展示 Git 仓库、npmjs 地址、Fork 来源与协议），并接入 GitHub Actions OIDC（Trusted Publishing）自动发布。
 
 ---

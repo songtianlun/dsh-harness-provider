@@ -106,15 +106,35 @@ export function testEvidence(item: import('./contracts.js').HostItem) {
   if (name) return { name, code: item.exitCode ?? null };
 }
 
-export function limitReset(message: string, windows: readonly { usedPercent: number; resetsAt: string | null }[], now: number) {
-  if (!/(usage limit reached|hit your (?:usage )?limit|usage_limit_reached|exceeded your (?:usage )?quota|额度已耗尽|已达到使用上限)/i.test(message)) return;
+const LIMIT_MESSAGE = /(usage limit reached|hit your (?:usage )?limit|usage_limit_reached|exceeded your (?:usage )?quota|quota (?:reached|exceeded|exhausted)|rate limit (?:reached|exceeded)|额度已耗尽|已达到使用上限|配额已用尽)/i;
+const RESET_UNITS: Record<string, number> = { d: 86_400_000, h: 3_600_000, m: 60_000, s: 1000 };
+/** Whether a Harness error (or its final reply) says the account hit its usage limit. */
+export const isLimitMessage = (message: string) => LIMIT_MESSAGE.test(message);
+/** The reset a limit message states relative to when it arrived, e.g. Antigravity's "Resets in 2h40m40s". */
+export function messageReset(message: string, at: number): number | undefined {
+  const span = /resets? in\s+((?:\d+\s*[dhms][a-z]*[\s,]*)+)/i.exec(message)?.[1];
+  if (!span) return;
+  let ms = 0;
+  for (const [, n, unit] of span.matchAll(/(\d+)\s*([dhms])/gi)) ms += Number(n) * RESET_UNITS[unit!.toLowerCase()]!;
+  return ms > 0 ? at + ms : undefined;
+}
+/**
+ * When a limit failure's quota comes back: the reset its message states (already past means now), else the latest reset
+ * of the exhausted quota windows. Undefined when the failure is no limit or no reset is known.
+ */
+export function limitReset(message: string, windows: readonly { usedPercent: number; resetsAt: string | null }[], now: number, failedAt = now) {
+  if (!isLimitMessage(message)) return;
+  const stated = messageReset(message, failedAt);
+  if (stated !== undefined) return stated - now < 2147483000 ? Math.max(stated, now) : undefined;
   const resets = windows.filter(w => w.usedPercent >= 100).map(w => Date.parse(w.resetsAt ?? ''));
   const at = Math.max(...resets);
   if (at > now && at - now < 2147483000) return at;
 }
 
 export class DshRunner {
-  readonly limits = new Map<string, { message: string; harness: string; timer?: NodeJS.Timeout; at?: number }>();
+  readonly limits = new Map<string, { message: string; harness: string; failedAt?: number; timer?: NodeJS.Timeout; at?: number }>();
+  /** Told after a turn ends on a usage limit, so the service can plan the continuation. */
+  onLimit: (sessionId: string) => void = () => {};
   cancelLimit(id: string) {
     clearTimeout(this.limits.get(id)?.timer);
     this.limits.delete(id);
@@ -437,6 +457,7 @@ export class DshRunner {
       unwrap(await starting);
       // A request the Harness withdraws takes its popup with it; an answer it no longer awaits is no failure of the turn.
       const withdrawn = new Map<string, AbortController>();
+      let lastReply = '';
       while (!completed) {
         const value = await take(current);
         if (!value) throw new Error('Harness disconnected before confirming the turn');
@@ -467,6 +488,7 @@ export class DshRunner {
           case 'item.started': output.start(event.item); break;
           case 'item.updated': output.update(event.itemId, event.update); break;
           case 'item.completed': {
+            if (event.snapshot.item.type === 'agentMessage') lastReply = event.snapshot.item.text;
             const check = testEvidence(event.snapshot.item);
             if (check) checks.push(check);
             await output.complete(event.snapshot);
@@ -498,10 +520,20 @@ export class DshRunner {
               tokens: delta ? delta.inputTokens + delta.outputTokens + (delta.cacheReadTokens ?? 0) + (delta.cacheWriteTokens ?? 0) : null,
               cached: delta?.cacheReadTokens ?? null,
             }).catch(() => {});
+            const plannable = !binding.delegation && !binding.managedBy && !signal.aborted;
             if (event.outcome.status === 'failed') {
-              if (!uncertain && !binding.delegation && !binding.managedBy && !signal.aborted)
-                this.limits.set(agent.id, { message: event.outcome.error.message, harness: binding.harness });
+              if (!uncertain && plannable) {
+                this.limits.set(agent.id, { message: event.outcome.error.message, harness: binding.harness, failedAt: Date.now() });
+                this.onLimit(agent.id);
+              }
               throw new Error(event.outcome.error.message);
+            }
+            // Some Harnesses (Antigravity) end the turn normally with the limit as their reply: only a short reply that
+            // states a reset counts, so a reply that merely discusses quotas plans nothing.
+            const reply = lastReply.trim();
+            if (event.outcome.status === 'completed' && plannable && reply.length < 400 && isLimitMessage(reply) && messageReset(reply, Date.now())) {
+              this.limits.set(agent.id, { message: reply, harness: binding.harness, failedAt: Date.now() });
+              this.onLimit(agent.id);
             }
             if (event.outcome.status === 'cancelled' && !signal.aborted && !interactionError) throw new Error('Harness cancelled the turn');
             break;

@@ -60,6 +60,10 @@ export const Config = Schema.object({
   defaultHarness: Schema.string().pattern(/^(?:last|dsh|(?!harness$)[a-z0-9][a-z0-9_-]{0,63})$/).default('last').volatile(),
   /** Whether to show the sidebar Agent Running card and compact panel launchers into a horizontal icon bar. */
   sidebarAgentBoard: Schema.boolean().default(false).volatile(),
+  /** Whether a turn that ends on a usage limit with a known reset plans one continuation by itself (cancellable). */
+  autoResume: Schema.boolean().default(true).volatile(),
+  /** How long after the stated reset the planned continuation waits, so the quota has surely come back. */
+  autoResumeDelayMinutes: count(0, 5, 1440),
   idleCloseSeconds: count(5, 60),
   progressFeedback: Schema.boolean().default(true).volatile(),
   progressFeedbackText: Schema.string().role('textarea').default(feedbackInstructions).volatile(),

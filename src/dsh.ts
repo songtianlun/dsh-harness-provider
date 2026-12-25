@@ -512,6 +512,7 @@ export class HarnessService extends TypertRemoteService {
         void this.refreshHarnessQuota(session.id).catch(() => {});
       }
     });
+    this.runner.onLimit = sessionId => { if (settings().autoResume !== false) void this.autoResume(sessionId); };
     ctx.on('agent/created', async ({ agent }) => {
       // A DSH teammate of an external Lead takes the Lead's mapped preset before its first step reads it.
       const preset = this.teammatePresets.get(agent.id);
@@ -2835,9 +2836,14 @@ export class HarnessService extends TypertRemoteService {
     // Cancelling drops only the plan; the failure stays, so the continuation can be planned again.
     if (action === 'cancel') { clearTimeout(failed.timer); delete failed.timer; delete failed.at; }
     else if (failed.timer && failed.at) return { at: failed.at, scheduled: true };
-    const quota = await this.quota({ sessionId });
-    const at = quota?.kind === 'windows' ? limitReset(failed.message, quota.windows, Date.now()) : undefined;
-    if (!at) return null;
+    // A reset the failure itself states needs no quota probe (Antigravity: "Resets in 2h40m40s").
+    let reset = limitReset(failed.message, [], Date.now(), failed.failedAt);
+    if (!reset) {
+      const quota = await this.quota({ sessionId });
+      reset = quota?.kind === 'windows' ? limitReset(failed.message, quota.windows, Date.now()) : undefined;
+    }
+    if (!reset) return null;
+    const at = reset + this.resumeDelayMs();
     if (action !== 'schedule') return { at, scheduled: false };
     const binding = await this.bindings.read(sessionId);
     if (!binding?.nativeRef || binding.pending || binding.fileRewind || this.hasActiveWork(sessionId) || this.hasPendingRequest(agent)
@@ -2864,6 +2870,28 @@ export class HarnessService extends TypertRemoteService {
       failed.timer.unref();
     }
     return { at, scheduled: true };
+  }
+
+  resumeDelayMs() { return (this.settings().autoResumeDelayMinutes ?? 5) * 60_000; }
+
+  /**
+   * Plans the continuation of a turn that just ended on a usage limit, once the turn has settled (the failed request is
+   * still open when the runner reports it), and tells the conversation when it runs and how to cancel it.
+   */
+  private async autoResume(sessionId: string) {
+    const failed = this.runner.limits.get(sessionId);
+    for (let attempt = 0; attempt < 15; attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 1000).unref());
+      if (this.stopped || !failed || failed !== this.runner.limits.get(sessionId)) return;
+      let state: Awaited<ReturnType<HarnessService['continuation']>>;
+      try { state = await this.continuation({ sessionId, action: 'schedule' }); } catch { continue; }
+      if (!state?.scheduled) return;
+      const agent = await this.loadedAgent(sessionId);
+      const time = (at: number) => new Date(at).toLocaleString('zh-CN', { hour12: false, month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+      if (agent) await this.notice(agent, '已安排自动续跑', `额度用尽，预计 ${time(state.at - this.resumeDelayMs())} 恢复；将在 ${time(state.at)} 自动继续上次未完成的任务。`
+        + '如需取消，可在「会话工具」中点「取消续跑」，或直接发送新消息。DSH 重启后计划失效。').catch(() => {});
+      return;
+    }
   }
 
   async quota(raw: unknown): Promise<Quota> {
