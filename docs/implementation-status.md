@@ -1,5 +1,12 @@
 # Harness 能力补齐
 
+## npm 公开发布与设置页开源信息（2026-12-25，插件 0.2.21）
+
+- 修改：
+  - 更名为 `@songtianlun/dsh-harness-provider`，开放 npmjs 公开包发布配置并新增 `.github/workflows/publish.yml`（支持 Trusted Publishing OIDC 与 `NPM_TOKEN` 自动发布）。
+  - 在「设置 → Harness」新增「开源信息」分组卡片，展示插件包名与版本、当前 Git 仓库、npmjs 仓库、Fork 上游来源及 MIT 开源协议。
+- 验证：`npm run build`、`npm publish --dry-run --access public` 与 5 组设置/清单/界面测试 27/27 全部通过。
+
 ## 外部 Harness 上下文圆环去重（2026-12-25，插件 0.2.20）
 
 - 现象：从 DSH 原生中途切换到外部 Harness 后，底部 `[data-composer-dock]` 会同时显示插件 `HarnessContext`（准确占用）和宿主硬编码渲染的旧版 `ContextMeter`（按原模型窗口估算的滞留读数）。

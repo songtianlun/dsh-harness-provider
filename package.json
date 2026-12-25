@@ -1,6 +1,6 @@
 {
   "name": "@songtianlun/dsh-harness-provider",
-  "version": "0.2.20",
+  "version": "0.2.21",
   "description": "Use Codex, Claude Code, Antigravity, Pi, OpenCode, WorkBuddy, and Devin directly as external Harnesses in DeepSeek Harness (customized fork).",
   "type": "module",
   "license": "MIT",
