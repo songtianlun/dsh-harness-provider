@@ -11,7 +11,7 @@ test('the plugin Config keeps the former built-in defaults, rejects out-of-range
   assert.match(feedbackInstructions, /^\[DSH 进展反馈\][\s\S]*每个执行步骤开始前[\s\S]*\[\/DSH 进展反馈\]$/);
   assert.deepEqual(defaultSettings(), {
     codexCommand: 'codex', codexConfigDir: undefined, claudeCommand: undefined, claudeConfigDir: undefined, customHarnesses: [],
-    builtinHarnesses: { dsh: {}, codex: {}, 'claude-code': {}, antigravity: {}, pi: {}, opencode: {}, workbuddy: {}, devin: {} }, customHarnessOverrides: {}, harnessConfigs: {}, dispatchModels: {}, dispatchPermissions: {}, defaultHarness: 'last', idleCloseSeconds: 60,
+    builtinHarnesses: { dsh: {}, codex: {}, 'claude-code': {}, antigravity: {}, pi: {}, opencode: {}, workbuddy: {}, devin: {} }, customHarnessOverrides: {}, harnessConfigs: {}, dispatchModels: {}, dispatchPermissions: {}, defaultHarness: 'last', sidebarAgentBoard: false, idleCloseSeconds: 60,
     progressFeedback: true, progressFeedbackText: feedbackInstructions,
     requestTimeoutSeconds: 60, sessionLoadTimeoutSeconds: 120,
     toolOutputChars: 64_000, branchContextChars: 60_000,

@@ -159,6 +159,7 @@ const zh = {
   'settingsGroup.sessions': '会话', 'settingsGroup.team': '团队协作', 'settingsGroup.advanced': '高级',
   lastHarness: '沿用上次选择',
   'setting.defaultHarness': '新会话默认 Harness', 'setting.defaultHarness.hint': '新会话首次打开时使用此 Harness；可随时手动切换，已有会话保持原选择。',
+  'setting.sidebarAgentBoard': '左侧栏显示「Agent 运行」看板', 'setting.sidebarAgentBoard.hint': '开启后在左侧边栏显示「Agent 运行」卡片并将面板入口收起为横向图标栏；关闭时保持 DSH 原生纵向侧边栏布局（会话 Harness 图标不受影响）。',
   'setting.builtinHarnesses': '内置 Harness', 'setting.builtinHarnesses.hint': '修改内置 Harness 的显示名称（留空使用默认名称）；设置新会话或切换到该 Harness 时使用的模型、推理强度和权限（未设置的项使用 Harness 默认，DSH 原生使用宿主默认）；关闭开关可在切换、默认 Harness 和派发默认设置的选择列表中隐藏它，已在使用它的会话不受影响。默认 Harness 被隐藏时，新会话使用第一个可见项。',
   builtinName: '{name} 显示名称', builtinShown: '在选择列表中显示 {name}',
   'setting.customHarnessOverrides': '自定义 Harness', 'setting.customHarnessOverrides.hint': '修改 customHarnesses 中各项的显示名称、新会话或切换时使用的模型、推理强度和权限，以及是否在选择列表中显示，保存后立即生效；名称留空即沿用 YAML。颜色跟随同底座的内置 Harness。',
@@ -258,6 +259,7 @@ const en: Record<keyof typeof zh,string> = {
   'settingsGroup.sessions':'Sessions', 'settingsGroup.team':'Teamwork', 'settingsGroup.advanced':'Advanced',
   lastHarness: 'Use last selection',
   'setting.defaultHarness':'Default Harness for new sessions', 'setting.defaultHarness.hint':'Used when a new session first opens. You can switch manually; existing sessions keep their selection.',
+  'setting.sidebarAgentBoard':'Show "Agents" board in sidebar', 'setting.sidebarAgentBoard.hint':'Shows the Agents status card in the left sidebar and compacts panel launchers into a horizontal icon bar; off keeps DSH\'s native vertical sidebar layout (session Harness icons remain visible).',
   'setting.builtinHarnesses':'Built-in Harnesses', 'setting.builtinHarnesses.hint':'Rename a built-in Harness (empty keeps the default name); set the model, effort and permissions a new session or a switch to it starts in (unset uses the Harness default, the host default for DSH native); or switch it off to hide it from the switcher, default Harness and dispatch choices, leaving sessions already using it unaffected. A hidden default makes new sessions start on the first visible one.',
   builtinName:'{name} display name', builtinShown:'Show {name} in choices',
   'setting.customHarnessOverrides':'Custom Harnesses', 'setting.customHarnessOverrides.hint':'Change the display name of each customHarnesses entry, the model, effort and permissions a new session or a switch starts in, and its visibility; changes apply at once, and an empty name keeps the YAML one. The color follows the built-in Harness of the same kind.',
@@ -742,6 +744,18 @@ function setKnownHarnessCatalog(next?: readonly HarnessMeta[]) {
 const subscribeHarnessCatalog = (listener: () => void) => { catalogListeners.add(listener); return () => { catalogListeners.delete(listener); }; };
 const currentHarnessCatalog = (): readonly HarnessMeta[] => knownHarnessCatalog;
 const useHarnessCatalog = () => useSyncExternalStore(subscribeHarnessCatalog, currentHarnessCatalog, currentHarnessCatalog);
+let sidebarAgentBoardEnabled = false;
+const sidebarAgentBoardListeners = new Set<() => void>();
+function setSidebarAgentBoardEnabled(next: boolean) {
+  if (sidebarAgentBoardEnabled === next) return;
+  sidebarAgentBoardEnabled = next;
+  for (const listener of sidebarAgentBoardListeners) listener();
+}
+const subscribeSidebarAgentBoard = (listener: () => void) => {
+  sidebarAgentBoardListeners.add(listener);
+  return () => { sidebarAgentBoardListeners.delete(listener); };
+};
+const currentSidebarAgentBoard = (): boolean => sidebarAgentBoardEnabled;
 const harnessKind = (id: string): HarnessMeta['kind'] | undefined => knownHarnessMeta.get(id)?.kind ?? (id === 'dsh' ? 'dsh' : (BUILTIN_EXTERNAL_HARNESSES as readonly string[]).includes(id) ? id as HarnessMeta['kind'] : undefined);
 function permissionMenu(t: T, harness: string, modes: Models['permissionModes']) {
   const kind = harnessKind(harness);
@@ -2280,6 +2294,7 @@ export function HarnessSettingsSection({ useHarnessSettings, form, loadAvailable
         onChange={next => settle('customHarnessOverrides', form.set('customHarnessOverrides', next).then((ok: boolean) => { if (ok) refreshHarnesses(); return ok; }))} />, 'wide',
         <p className="hp-set-note"><Info />{t('customHarnessYaml')}</p>)}
       {row('idleCloseSeconds', number('idleCloseSeconds'))}
+      {row('sidebarAgentBoard', toggle('sidebarAgentBoard'))}
       {row('progressFeedback', toggle('progressFeedback'))}
       {row('progressFeedbackText', <DraftInput multiline value={value.progressFeedbackText ?? ''} label={label('progressFeedbackText')} disabled={disabled || !value.progressFeedback}
         onCommit={draft => settle('progressFeedbackText', form.set('progressFeedbackText', draft))} />, 'wide')}
@@ -3253,8 +3268,17 @@ const COMMON_MARK_STYLES =
   + `\n:is([data-hp-harness="opencode"],[data-hp-harness="workbuddy"])[data-hp-running]>span:first-child::before{--hp-running-mark-color:var(--dsw-alias-state-business-primary);--hp-logo-min-opacity:1}`
   + `\n@keyframes hp-logo-breathe{0%,100%{opacity:var(--hp-logo-min-opacity,.55);transform:scale(.9)}50%{opacity:1;transform:scale(1.06)}}`
   + `\n@media (prefers-reduced-motion:reduce){[data-hp-running]>span:first-child::before,[role="treeitem"][aria-selected="true"][data-hp-harness]{animation:none}}`
+  // Collapse-all button in the Workspace header: the host's action cluster fits two buttons, so it widens while it holds
+  // ours (not while search hides it); the rail has no project rows.
+  + `\n[class*="_headerActions"]:has(>[data-hp-collapse-all]):not([class*="_headerActionsHidden"]){max-width:100px}`
+  + `\n[class*="_rail"] [data-hp-collapse-all]{display:none}[data-hp-collapse-all]:disabled{opacity:.4;cursor:default}`
+  // Delegated sessions: a solid badge with a cut-out arrow on the logo's bottom-right corner, in the logo's state color.
+  + `\n[data-hp-delegated]${emptyStatusCell}{position:relative}[data-hp-delegated]${emptyStatusCell}::after{content:"";position:absolute;right:-2px;bottom:0;width:9px;height:9px;background:#4D6BFE;-webkit-mask:${delegatedMask} center/contain no-repeat;mask:${delegatedMask} center/contain no-repeat}`
+  // Closed sessions (no live Harness process, or an unloaded DSH agent) show the logo and badge in gray.
+  + `\n[data-hp-closed]${emptyStatusCell}::before,[data-hp-closed]${emptyStatusCell}::after{background:var(--dsw-alias-label-tertiary)}`;
+const SIDEBAR_AGENT_BOARD_STYLES =
   // Collapsed sidebar hides body sections (Agent board, panel launchers, workspaces, footer), keeping the reopen toggle and New Session control.
-  + `\n[class*="_sidebarCol"] [class*="_root"]:has(>[class*="_logoRow"])[class*="_collapsed"] :is([data-hp-agents],[class*="_panelList"],[class*="_regionArea"],[class*="_footArea"]){display:none !important}`
+  `\n[class*="_sidebarCol"] [class*="_root"]:has(>[class*="_logoRow"])[class*="_collapsed"] :is([data-hp-agents],[class*="_panelList"],[class*="_regionArea"],[class*="_footArea"]){display:none !important}`
   // Place panel launchers as a horizontal icon bar between New Session and the Agent board without reparenting React nodes.
   + `\n${sidebarRoot}>[class*="_scrollRegion"],${sidebarRoot}>[class*="_scrollRegion"]>[class*="_scrollArea"]{display:contents;container-type:normal}`
   + `\n${sidebarRoot} [class*="_scrollArea"]::before,${sidebarRoot} [class*="_scrollArea"]::after,${sidebarRoot}>[class*="_scrollRegion"]>[class*="_scrollFade"]{display:none}`
@@ -3271,16 +3295,8 @@ const COMMON_MARK_STYLES =
   + `\n${sidebarRoot}>[data-hp-agents]{order:2}`
   + `\n${sidebarRoot} [class*="_regionArea"]{order:3;flex:1 1 0;min-height:0}`
   + `\n${sidebarRoot} [class*="_regionArea"] [class*="_root"]:has(>[class*="_sectionHeader"]){flex:1 1 auto;min-height:0;height:auto;max-height:none}`
-  + `\n${sidebarRoot}>[class*="_footArea"]{order:4}`
-  // Collapse-all button in the Workspace header: the host's action cluster fits two buttons, so it widens while it holds
-  // ours (not while search hides it); the rail has no project rows.
-  + `\n[class*="_headerActions"]:has(>[data-hp-collapse-all]):not([class*="_headerActionsHidden"]){max-width:100px}`
-  + `\n[class*="_rail"] [data-hp-collapse-all]{display:none}[data-hp-collapse-all]:disabled{opacity:.4;cursor:default}`
-  // Delegated sessions: a solid badge with a cut-out arrow on the logo's bottom-right corner, in the logo's state color.
-  + `\n[data-hp-delegated]${emptyStatusCell}{position:relative}[data-hp-delegated]${emptyStatusCell}::after{content:"";position:absolute;right:-2px;bottom:0;width:9px;height:9px;background:#4D6BFE;-webkit-mask:${delegatedMask} center/contain no-repeat;mask:${delegatedMask} center/contain no-repeat}`
-  // Closed sessions (no live Harness process, or an unloaded DSH agent) show the logo and badge in gray.
-  + `\n[data-hp-closed]${emptyStatusCell}::before,[data-hp-closed]${emptyStatusCell}::after{background:var(--dsw-alias-label-tertiary)}`;
-function buildMarkStyles(catalog: readonly HarnessMeta[] = BUILTIN_HARNESS_META): string {
+  + `\n${sidebarRoot}>[class*="_footArea"]{order:4}`;
+function buildMarkStyles(catalog: readonly HarnessMeta[] = BUILTIN_HARNESS_META, sidebarAgentBoard = false): string {
   const merged = new Map<string, HarnessMeta>(BUILTIN_HARNESS_META.map(item => [item.id, item]));
   for (const item of catalog) merged.set(item.id, item);
   const perHarness = [...merged.values()].flatMap(item => {
@@ -3295,19 +3311,19 @@ function buildMarkStyles(catalog: readonly HarnessMeta[] = BUILTIN_HARNESS_META)
       + `\n[role="treeitem"][aria-selected="true"][data-hp-harness="${item.id}"]{--hp-tint:${color};background:${color}3D}`,
     ];
   }).join('\n');
-  return perHarness + COMMON_MARK_STYLES;
+  return perHarness + COMMON_MARK_STYLES + (sidebarAgentBoard ? SIDEBAR_AGENT_BOARD_STYLES : '');
 }
 const markStyles = buildMarkStyles();
 /**
  * Mirror each panel launcher's accessible label to `title` while the expanded icon bar hides its text
- * (the host disables its own Tooltip while wide), and remove it in the collapsed rail or phone drawer.
+ * (the host disables its own Tooltip while wide), and remove it when the Agent board is off, in the collapsed rail or phone drawer.
  */
 // ponytail: the host disables Tooltip when wide and exposes no icon-only panel-bar option; remove if DSH adds one.
-function syncPanelTooltips(): void {
+function syncPanelTooltips(enabled = currentSidebarAgentBoard()): void {
   const drawer = document.querySelectorAll('style[data-dsh-remote-control-drawer-selection]').length > 0;
   for (const button of document.querySelectorAll<HTMLButtonElement>('[class*="_sidebarCol"] [class*="_root"]:has(>[class*="_logoRow"]) [class*="_panelList"] button[class*="_panelRow"]')) {
     const collapsed = button.closest('[class*="_collapsed"]') !== null;
-    if (!drawer && !collapsed) {
+    if (enabled && !drawer && !collapsed) {
       const label = button.getAttribute('aria-label');
       if (label) {
         if (button.title !== label) button.title = label;
@@ -3663,10 +3679,11 @@ export async function apply(ctx: Context): Promise<void> {
   ctx.effect(() => {
     const style=document.createElement('style');
     style.setAttribute('data-plugin', 'dsh-harness-provider');
-    const syncStyle = () => { style.textContent = buildMarkStyles(currentHarnessCatalog()); };
+    const syncStyle = () => { style.textContent = buildMarkStyles(currentHarnessCatalog(), currentSidebarAgentBoard()); };
     syncStyle();
-    const stop = subscribeHarnessCatalog(syncStyle);
-    document.head.append(style);return ()=>{stop();style.remove();};
+    const stopCatalog = subscribeHarnessCatalog(syncStyle);
+    const stopBoard = subscribeSidebarAgentBoard(syncStyle);
+    document.head.append(style);return ()=>{stopCatalog();stopBoard();style.remove();};
   }, 'harness: sidebar mark styles');
   // Harness per session for the composer menus; the selector reports every switch, a failed read is retried next time.
   const harnesses = new Map<string, Promise<State['harness']>>();
@@ -3920,11 +3937,12 @@ export async function apply(ctx: Context): Promise<void> {
     scope.effect(()=>{
       const observer=new MutationObserver(schedule);
       observer.observe(document.body,{childList:true,subtree:true});
+      const stopBoard = subscribeSidebarAgentBoard(schedule);
       schedule();
       // Processes start with a turn and are reclaimed when idle, so every visible row is re-read periodically.
       // ponytail: polls all visible rows every 5s; push process start/exit events if the sidebar grows large.
       const refresh=setInterval(()=>{fetched.clear();schedule();},5_000);
-      return ()=>{observer.disconnect();clearInterval(refresh);cancelAnimationFrame(frame);frame=0;for (const button of document.querySelectorAll('[data-hp-collapse-all]')) button.remove();for (const button of document.querySelectorAll<HTMLElement>('[data-hp-panel-tip]')) { button.removeAttribute('title'); delete button.dataset.hpPanelTip; }for (const row of document.querySelectorAll<HTMLElement>('[data-hp-harness],[data-hp-delegated],[data-hp-running],[data-hp-closed]')) { delete row.dataset.hpHarness; delete row.dataset.hpDelegated; delete row.dataset.hpRunning; delete row.dataset.hpClosed; }};
+      return ()=>{observer.disconnect();stopBoard();clearInterval(refresh);cancelAnimationFrame(frame);frame=0;for (const button of document.querySelectorAll('[data-hp-collapse-all]')) button.remove();for (const button of document.querySelectorAll<HTMLElement>('[data-hp-panel-tip]')) { button.removeAttribute('title'); delete button.dataset.hpPanelTip; }for (const row of document.querySelectorAll<HTMLElement>('[data-hp-harness],[data-hp-delegated],[data-hp-running],[data-hp-closed]')) { delete row.dataset.hpHarness; delete row.dataset.hpDelegated; delete row.dataset.hpRunning; delete row.dataset.hpClosed; }};
     },'harness: sidebar marks');
     const nativeQuotaReads = new Map<string, { at: number; value: Promise<Quota> }>();
     const readNativeQuota = (sessionId: string, provider: string) => {
@@ -4033,6 +4051,15 @@ export async function apply(ctx: Context): Promise<void> {
   ctx.inject(['slots', 'configForms', 'remote.harness'], scope => {
     const t = ctx.locale.bind('harness'), form = scope.configForms.get<Settings>(SETTINGS_ENTRY);
     if (processLocalForm(form)) return;
+    const syncBoard = () => {
+      const snap = form.getSnapshot();
+      if (snap.status === 'ready') setSidebarAgentBoardEnabled(snap.value?.sidebarAgentBoard === true);
+    };
+    scope.effect(() => {
+      syncBoard();
+      const stop = form.subscribe(syncBoard);
+      return () => { stop(); setSidebarAgentBoardEnabled(false); };
+    }, 'harness: sidebar agent board preference');
     const loadAvailableHarnesses = availableHarnessesOf(scope.remote?.harness);
     const loadHarnessCatalog = harnessCatalogOf(scope.remote?.harness), loadDispatchModels = dispatchModelsOf(scope.remote?.harness);
     scope.effect(() => scope.configForms.whileServed([SETTINGS_ENTRY], () => scope.slots.inject('settings.section', () => scope.slots.register({
@@ -4052,7 +4079,9 @@ export async function apply(ctx: Context): Promise<void> {
     scope.effect(() => {
       let off: (() => void) | undefined;
       const sync = () => {
-        const ready = form.getSnapshot().status === 'ready';
+        const snap = form.getSnapshot();
+        const ready = snap.status === 'ready';
+        if (ready) setSidebarAgentBoardEnabled(snap.value?.sidebarAgentBoard === true);
         if (ready && !off) off = scope.slots.inject('settings.section', () => scope.slots.register({
           name: 'settings.section', id: 'harness', order: 25, label: () => t('settingsNav'), locale: 'harness',
           inject: () => ({ hooks: { harnessSettings: form }, form, loadAvailableHarnesses, loadHarnessCatalog, loadDispatchModels }),
@@ -4062,7 +4091,7 @@ export async function apply(ctx: Context): Promise<void> {
       const disposers = [form.subscribe(sync), scope.remote.$on('settings/document-updated', ns => { if (ns === SETTINGS_ENTRY) reload(); }),
         scope.on('connection/reset', reload)];
       reload();
-      return () => { for (const dispose of disposers) dispose(); off?.(); };
+      return () => { for (const dispose of disposers) dispose(); off?.(); setSidebarAgentBoardEnabled(false); };
     }, 'harness: remote settings page');
   });
   // The sidebar's Agent card. The host row menu's own operations (ui-workspace) and the Session Controller rename are
@@ -4077,24 +4106,38 @@ export async function apply(ctx: Context): Promise<void> {
       if (service === undefined) throw new Error('uiWorkspace is not mounted');
       return service;
     };
-    scope.effect(() => scope.slots.inject('shell.overlay', () => scope.slots.register({ name: 'shell.overlay', id: 'harness-agents', locale: 'harness',
-      inject: (): AgentBoardInjected => ({
-        loadTeam: sessionId => value(scope.remote.harness.boardMembers({ sessionId })),
-        loadCompletions: sessionIds => retryTransient(() => scope.remote.harness.completions({ sessionIds })),
-        openSession: sessionId => { (ctx.get('uiWorkspace') as UiWorkspace | undefined)?.openSession(sessionId); },
-        pinSession: sessionId => workspace().pinSession(sessionId),
-        unpinSession: sessionId => workspace().unpinSession(sessionId),
-        archiveSession: (sessionId, options) => workspace().archiveSession(sessionId, options),
-        forkSession: sessionId => workspace().forkSession(sessionId),
-        renameSession: async (sessionId, title) => {
-          const sessions = ctx.get('sessions') as RenamingSessions | undefined;
-          if (sessions === undefined) throw new Error('sessions is not mounted');
-          const result = await sessions.using(sessionId, { source: 'workspaceOperation' }, reference => reference.binding.session.rename(title));
-          if (!result.ok) throw new Error(result.error.message);
-        },
-        harnesses: sessionIds => value(scope.remote.harness.harnesses({ sessionIds })),
-      }),
-    }, AgentBoard)), 'harness: agent board');
+    scope.effect(() => {
+      let off: (() => void) | undefined;
+      const sync = () => {
+        const enabled = currentSidebarAgentBoard();
+        if (enabled && !off) {
+          off = scope.slots.inject('shell.overlay', () => scope.slots.register({ name: 'shell.overlay', id: 'harness-agents', locale: 'harness',
+            inject: (): AgentBoardInjected => ({
+              loadTeam: sessionId => value(scope.remote.harness.boardMembers({ sessionId })),
+              loadCompletions: sessionIds => retryTransient(() => scope.remote.harness.completions({ sessionIds })),
+              openSession: sessionId => { (ctx.get('uiWorkspace') as UiWorkspace | undefined)?.openSession(sessionId); },
+              pinSession: sessionId => workspace().pinSession(sessionId),
+              unpinSession: sessionId => workspace().unpinSession(sessionId),
+              archiveSession: (sessionId, options) => workspace().archiveSession(sessionId, options),
+              forkSession: sessionId => workspace().forkSession(sessionId),
+              renameSession: async (sessionId, title) => {
+                const sessions = ctx.get('sessions') as RenamingSessions | undefined;
+                if (sessions === undefined) throw new Error('sessions is not mounted');
+                const result = await sessions.using(sessionId, { source: 'workspaceOperation' }, reference => reference.binding.session.rename(title));
+                if (!result.ok) throw new Error(result.error.message);
+              },
+              harnesses: sessionIds => value(scope.remote.harness.harnesses({ sessionIds })),
+            }),
+          }, AgentBoard));
+        } else if (!enabled && off) {
+          off();
+          off = undefined;
+        }
+      };
+      sync();
+      const stop = subscribeSidebarAgentBoard(sync);
+      return () => { stop(); off?.(); };
+    }, 'harness: agent board');
     // Delete one subagent or clear all from the host's catalog dropdown; its footer slot only exists on hosts that render it.
     const cleanup: SubagentCleanupInjected = {
       load: sessionId => value(scope.remote.harness.subagentCleanup({ sessionId })),

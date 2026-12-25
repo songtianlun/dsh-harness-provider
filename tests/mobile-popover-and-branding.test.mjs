@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { dirname, resolve } from 'node:path';
+import { runInNewContext } from 'node:vm';
 import { build } from 'esbuild';
 import { chromium } from '@playwright/test';
 
@@ -206,4 +208,90 @@ test('左侧边栏 Antigravity 图标使用官方矢量形状与四色渐变，�
   } finally {
     await browser.close();
   }
+});
+
+test('sidebarAgentBoard 设置默认关闭不挂载 Agent 看板，实时切换后立即生效并可恢复', async () => {
+  const require = createRequire(resolve('node_modules/@deepseek-ai/dsh-client-ui-skill/package.json'));
+  const bundle = await build({
+    stdin: { contents: await readFile('src/client.tsx', 'utf8'), resolveDir: resolve('src'), loader: 'tsx' },
+    bundle: true,
+    write: false,
+    platform: 'node',
+    format: 'cjs',
+    jsx: 'automatic',
+    external: ['react', 'react/jsx-runtime', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'],
+  });
+  const styleNodes = [];
+  const module = { exports: {} };
+  runInNewContext(bundle.outputFiles[0].text, {
+    module,
+    exports: module.exports,
+    require,
+    document: {
+      createElement: () => {
+        const node = { textContent: '', setAttribute() {}, remove() {} };
+        styleNodes.push(node);
+        return node;
+      },
+      head: { append() {} },
+      body: {},
+      querySelectorAll: () => [],
+    },
+    MutationObserver: class { observe() {} disconnect() {} },
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame() {},
+    setInterval: () => 1,
+    clearInterval() {},
+  });
+  const activeOverlays = new Set();
+  const slots = {
+    inject(_name, register) { return register(); },
+    register(options) {
+      if (options.name === 'shell.overlay' && options.id) activeOverlays.add(options.id);
+      return () => { if (options.name === 'shell.overlay' && options.id) activeOverlays.delete(options.id); };
+    },
+    entries: () => [],
+    subscribe: () => () => {},
+  };
+  let sidebarAgentBoard = false;
+  const formListeners = new Set();
+  const form = {
+    getSnapshot: () => ({ status: 'ready', value: { sidebarAgentBoard }, user: {}, writable: true, revision: 1, base: undefined, mode: 'host' }),
+    subscribe: fn => { formListeners.add(fn); return () => formListeners.delete(fn); },
+    set: async () => true,
+    unset: async () => true,
+  };
+  const configForms = { get: () => form, whileServed: (_ns, reg) => reg(new Set()) };
+  const remote = {
+    async $mount() { return () => {}; },
+    $on: () => () => {},
+    harness: {
+      readSettings: async () => ({ ok: true, value: { value: { sidebarAgentBoard }, user: {}, revision: 1, writable: true } }),
+    },
+  };
+  await module.exports.apply({
+    remote,
+    locale: { register() { return () => {}; }, bind: () => key => key },
+    effect(fn) { fn(); },
+    get: () => undefined,
+    inject(keys, apply) {
+      if (keys.includes('configForms')) apply({ slots, configForms, remote, on: () => () => {}, effect(fn) { fn(); } });
+      else if (keys.includes('slots') && keys.includes('remote.harness') && keys.length === 2) apply({ slots, remote, effect(fn) { fn(); } });
+    },
+  });
+  const markSheet = () => styleNodes.find(node => node.textContent.includes('[data-hp-harness="antigravity"]'))?.textContent ?? '';
+  assert.equal(activeOverlays.has('harness-agents'), false, '默认关闭时不应挂载 Agent 运行看板');
+  assert.doesNotMatch(markSheet(), /\[class\*="_panelList"\]\{order:1/, '默认关闭时不应重排左侧面板入口');
+
+  // 开启开关：立即挂载 Agent 运行看板并应用横向图标栏样式
+  sidebarAgentBoard = true;
+  for (const fn of formListeners) fn();
+  assert.equal(activeOverlays.has('harness-agents'), true, '开启后应立即挂载 Agent 运行看板');
+  assert.match(markSheet(), /\[class\*="_panelList"\]\{order:1/, '开启后应启用横向面板图标栏样式');
+
+  // 关闭开关：立即卸载并还原原生侧边栏样式
+  sidebarAgentBoard = false;
+  for (const fn of formListeners) fn();
+  assert.equal(activeOverlays.has('harness-agents'), false, '再次关闭后应立即卸载 Agent 运行看板');
+  assert.doesNotMatch(markSheet(), /\[class\*="_panelList"\]\{order:1/, '再次关闭后应恢复原生纵向面板样式');
 });

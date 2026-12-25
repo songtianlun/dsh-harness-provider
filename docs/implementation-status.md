@@ -1,5 +1,12 @@
 # Harness 能力补齐
 
+## 左侧栏「Agent 运行」看板改为设置开关（默认关闭）（2026-12-25，插件 0.2.19）
+
+- 修改：
+  - 在 `Config` 新增可热更新的布尔配置项 `sidebarAgentBoard`（默认 `false`），并在「设置 → Harness → 会话」分组提供对应开关。
+  - 关闭时（默认）不挂载 `AgentBoard` 浮层，也不启用侧边栏横向面板图标栏与折叠隐藏样式，保持 DSH 原生纵向侧边栏布局（会话 Harness 图标和左上角「新会话」按钮不受影响）；开启后实时挂载看板并切换横向图标栏。
+- 验证：在 `tests/settings.test.mjs`、`tests/plugin-mentions.test.mjs`、`tests/mobile-popover-and-branding.test.mjs` 中补充默认关闭、实时开关与原生布局断言；构建后 12 组设置与界面测试 111/111 全部通过（含 `tests/remote-settings.test.mjs`）。
+
 ## 左上角新会话恢复、移动端选择框防溢出与 Antigravity 官方图标（2026-12-25，插件 0.2.18）
 
 - 修改：

@@ -58,6 +58,8 @@ export const Config = Schema.object({
   /** The permission mode a Team teammate starts in, keyed by Harness id; no entry follows the Harness's own config. */
   dispatchPermissions: Schema.dict(Schema.string()).default({}).volatile(),
   defaultHarness: Schema.string().pattern(/^(?:last|dsh|(?!harness$)[a-z0-9][a-z0-9_-]{0,63})$/).default('last').volatile(),
+  /** Whether to show the sidebar Agent Running card and compact panel launchers into a horizontal icon bar. */
+  sidebarAgentBoard: Schema.boolean().default(false).volatile(),
   idleCloseSeconds: count(5, 60),
   progressFeedback: Schema.boolean().default(true).volatile(),
   progressFeedbackText: Schema.string().role('textarea').default(feedbackInstructions).volatile(),

@@ -259,12 +259,13 @@ test('workspace header gains a collapse-all button that folds every expanded pro
  } finally { await browser.close(); }
 });
 
-test('sidebar keeps New Session visible and moves panel entries to a horizontal icon bar above the Agent board', async () => {
+test('sidebar keeps native vertical panel list by default and enables horizontal icon bar when sidebarAgentBoard is on', async () => {
  const require=createRequire(resolve('node_modules/@deepseek-ai/dsh-client-ui-skill/package.json'));
- const bundle=await build({stdin:{contents:await readFile('src/client.tsx','utf8')+'\nexport {syncPanelTooltips,markStyles};',resolveDir:resolve('src'),loader:'tsx'},bundle:true,write:false,platform:'node',format:'cjs',jsx:'automatic',external:['react','react/jsx-runtime','react-dom','@deepseek-ai/dsh-client-ui-primitives']});
+ const bundle=await build({stdin:{contents:await readFile('src/client.tsx','utf8')+'\nexport {syncPanelTooltips,markStyles,buildMarkStyles};',resolveDir:resolve('src'),loader:'tsx'},bundle:true,write:false,platform:'node',format:'cjs',jsx:'automatic',external:['react','react/jsx-runtime','react-dom','@deepseek-ai/dsh-client-ui-primitives']});
  const module={exports:{}};
  runInNewContext(bundle.outputFiles[0].text,{module,exports:module.exports,require,document:{createElement:()=>({setAttribute(){},remove(){}}),head:{append(){}}}});
- const {syncPanelTooltips,markStyles}=module.exports;
+ const {syncPanelTooltips,markStyles,buildMarkStyles}=module.exports;
+ const boardMarkStyles = buildMarkStyles(undefined, true);
  const hostCss=`
   html,body{margin:0;height:640px}
   .h_sidebarCol{width:336px;height:640px;overflow:hidden}
@@ -298,7 +299,7 @@ test('sidebar keeps New Session visible and moves panel entries to a horizontal 
   [data-hp-agents]{height:180px}
  `;
  const entry=(label,unpin=true)=>`<div class="h_panelEntry h_panelEntryWide"><span><button type="button" class="h_panelRow" aria-label="${label}"><span class="h_panelGlyph"><svg width="16" height="16"></svg></span><span class="h_panelTitle">${label}</span><span class="h_panelTrailing"><span data-slot="sidebar.panellist.trailing" style="display:contents"></span></span></button></span>${unpin?'<button type="button" class="h_panelUnpin">x</button>':''}</div>`;
- const pageHtml=({collapsed=false,remoteDrawer=false,legacy=false}={})=>`<!doctype html><head><style>${hostCss}${markStyles}</style>${remoteDrawer?'<style data-dsh-remote-control-drawer-selection></style>':''}</head><body>
+ const pageHtml=({collapsed=false,remoteDrawer=false,legacy=false,board=true}={})=>`<!doctype html><head><style>${hostCss}${board?boardMarkStyles:markStyles}</style>${remoteDrawer?'<style data-dsh-remote-control-drawer-selection></style>':''}</head><body>
   <div class="h_sidebarCol"><div class="h_root${collapsed?' h_collapsed':''}">
    <div class="h_logoRow">deepseek HARNESS</div>
    ${legacy?'<button type="button" class="h_newSession">新会话</button>':'<div class="h_newSessionRow"><div data-slot="sidebar.session.action" style="display:contents"><button type="button" class="h_newSession">新会话</button></div></div>'}
@@ -313,8 +314,23 @@ test('sidebar keeps New Session visible and moves panel entries to a horizontal 
  const browser=await chromium.launch({headless:true});
  try {
   const page=await browser.newPage({viewport:{width:400,height:640}});
-  await page.setContent(pageHtml());
-  const sync=()=>page.evaluate(`(${syncPanelTooltips})()`);
+  // Default (sidebarAgentBoard off): native vertical panel list with titles visible, no plugin tooltips, New Session visible.
+  await page.setContent(pageHtml({board:false}));
+  await page.evaluate(`(${syncPanelTooltips})(false)`);
+  const nativeLayout=await page.evaluate(()=>({
+   newSessionDisplay:getComputedStyle(document.querySelector('.h_newSessionRow')).display,
+   direction:getComputedStyle(document.querySelector('.h_panelList')).flexDirection,
+   titlesVisible:[...document.querySelectorAll('.h_panelTitle')].every(e=>getComputedStyle(e).display!=='none'),
+   titles:[...document.querySelectorAll('.h_panelRow')].map(r=>r.getAttribute('title')),
+  }));
+  assert.notEqual(nativeLayout.newSessionDisplay,'none','New Session stays visible by default');
+  assert.equal(nativeLayout.direction,'column','default keeps DSH native vertical panel list');
+  assert.equal(nativeLayout.titlesVisible,true,'default keeps panel labels visible');
+  assert.deepEqual(nativeLayout.titles,[null,null,null,null],'default does not add icon-bar tooltip titles');
+
+  // Opt-in (sidebarAgentBoard on): horizontal icon bar between New Session and Agent board.
+  await page.setContent(pageHtml({board:true}));
+  const sync=()=>page.evaluate(`(${syncPanelTooltips})(true)`);
   await sync();
   await page.locator('.h_panelRow').nth(1).hover();
   const expanded=await page.evaluate(()=>{
@@ -473,12 +489,13 @@ test('the Harness settings page follows Agent presets in Settings and renders th
  assert.doesNotMatch(html,/settingsGroup\.programs|codexCommand|claudeCommand|\/opt\/codex/);
  assert.match(html,/<textarea[^>]*disabled=""[^>]*>\[CUSTOM FEEDBACK\]<\/textarea>/,'the text is kept but not editable while the contract is off');
  assert.equal((html.match(/class="hp-set-reset"[^>]*>(<svg.*?<\/svg>)?settingsReset</g)??[]).length,1,'only the overridden field offers a reset');
+ assert.match(html,/role="switch" aria-checked="false" aria-label="setting.sidebarAgentBoard"/);
  assert.match(html,/role="switch" aria-checked="false" aria-label="setting.progressFeedback"/);
- // One settings switch (debug output waits in the folded Advanced group), one "shown" switch per built-in Harness and one
- // dispatch switch per Harness, DSH native included.
+ // Two settings switches in Sessions (sidebarAgentBoard + progressFeedback; debug output waits in the folded Advanced group),
+ // one "shown" switch per built-in Harness and one dispatch switch per Harness, DSH native included.
  assert.doesNotMatch(html,/setting\.acpStderr/);
  const builtinCount = 1 + BUILTIN_EXTERNAL_HARNESSES.length;
- assert.equal((html.match(/role="switch"/g)??[]).length,1 + 2 * builtinCount);
+ assert.equal((html.match(/role="switch"/g)??[]).length,2 + 2 * builtinCount);
  assert.equal((html.match(/aria-label="dispatchEnabled"/g)??[]).length,builtinCount);
  assert.match(html,/placeholder="OpenCode"/);
  assert.match(html,/placeholder="WorkBuddy"/);
