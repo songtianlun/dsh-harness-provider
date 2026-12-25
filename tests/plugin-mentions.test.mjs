@@ -484,7 +484,10 @@ test('the Harness settings page follows Agent presets in Settings and renders th
  const React=require('react'),{renderToStaticMarkup}=require('react-dom/server');
  const t=key=>key;
  const html=renderToStaticMarkup(React.createElement(section.component,{useHarnessSettings:select=>select(snapshot),form,t}));
- for (const group of ['settingsGroup.sessions','settingsGroup.team','settingsGroup.advanced']) assert.match(html,new RegExp(`aria-label="${group}"`));
+ for (const group of ['settingsGroup.sessions','settingsGroup.team','settingsGroup.advanced','settingsGroup.about']) assert.match(html,new RegExp(`aria-label="${group}"`));
+ assert.match(html,/https:\/\/github\.com\/songtianlun\/dsh-harness-provider/);
+ assert.match(html,/https:\/\/www\.npmjs\.com\/package\/@songtianlun\/dsh-harness-provider/);
+ assert.match(html,/https:\/\/github\.com\/wangqiongkaka\/dsh-harness-provider/);
  // The executables stay configurable in the profile patch but are not shown on the page.
  assert.doesNotMatch(html,/settingsGroup\.programs|codexCommand|claudeCommand|\/opt\/codex/);
  assert.match(html,/<textarea[^>]*disabled=""[^>]*>\[CUSTOM FEEDBACK\]<\/textarea>/,'the text is kept but not editable while the contract is off');

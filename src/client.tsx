@@ -23,6 +23,7 @@ import type { ChatNodeViewProps } from '@deepseek-ai/dsh-client-ui-chat/client';
 import type { Settings } from './settings.js';
 import type { UiWorkspace } from '@deepseek-ai/dsh-client-ui-workspace/client';
 import { AgentBoard, agentsEn, agentsZh, type AgentBoardInjected } from './agent-board-view.js';
+import pkgMeta from '../package.json' with { type: 'json' };
 import { SubagentCleanup, SubagentCleanupFooter, subagentCleanupEn, subagentCleanupStyles, subagentCleanupZh, type SubagentCleanupInjected } from './subagent-cleanup.js';
 import { pickElement } from './browser-reference.js';
 import { parseLocalFileUrl, sessionFileResource } from './file-links.js';
@@ -156,7 +157,8 @@ const zh = {
   settingsReadOnly: '当前连接不能修改配置，以下内容只读。', settingsUnavailable: '当前 Profile 没有提供本插件的配置。', settingsReset: '恢复默认', settingsSaved: '已自动保存', settingsSections: '设置分组', settingsNextLaunch: '下次启动生效', settingsWithUnit: '{name}（{unit}）',
   settingsAdvancedTitle: '超时、缓存与上限', settingsAdvancedMeta: '{count} 项 · 一般无需修改', 'unit.Seconds': '秒', 'unit.Minutes': '分钟', 'unit.Chars': '字符', customBase: '{name} 底座',
   settingsRejected: '未保存：取值无效或超出范围。',
-  'settingsGroup.sessions': '会话', 'settingsGroup.team': '团队协作', 'settingsGroup.advanced': '高级',
+  'settingsGroup.sessions': '会话', 'settingsGroup.team': '团队协作', 'settingsGroup.advanced': '高级', 'settingsGroup.about': '开源信息',
+  aboutPackage: '插件包', aboutGitRepo: 'Git 仓库', aboutNpmRepo: 'npmjs 仓库', aboutForkFrom: 'Fork 来源', aboutLicense: '开源协议',
   lastHarness: '沿用上次选择',
   'setting.defaultHarness': '新会话默认 Harness', 'setting.defaultHarness.hint': '新会话首次打开时使用此 Harness；可随时手动切换，已有会话保持原选择。',
   'setting.sidebarAgentBoard': '左侧栏显示「Agent 运行」看板', 'setting.sidebarAgentBoard.hint': '开启后在左侧边栏显示「Agent 运行」卡片并将面板入口收起为横向图标栏；关闭时保持 DSH 原生纵向侧边栏布局（会话 Harness 图标不受影响）。',
@@ -256,7 +258,8 @@ const en: Record<keyof typeof zh,string> = {
   settingsReadOnly:'This connection cannot change configuration; the values below are read-only.', settingsUnavailable:'This profile does not serve the plugin\'s configuration.', settingsReset:'Reset', settingsSaved:'Saved automatically', settingsSections:'Setting groups', settingsNextLaunch:'Applies on next start', settingsWithUnit:'{name} ({unit})',
   settingsAdvancedTitle:'Timeouts, caches and limits', settingsAdvancedMeta:'{count} settings · rarely changed', 'unit.Seconds':'s', 'unit.Minutes':'min', 'unit.Chars':'chars', customBase:'{name} based',
   settingsRejected:'Not saved: the value is invalid or out of range.',
-  'settingsGroup.sessions':'Sessions', 'settingsGroup.team':'Teamwork', 'settingsGroup.advanced':'Advanced',
+  'settingsGroup.sessions':'Sessions', 'settingsGroup.team':'Teamwork', 'settingsGroup.advanced':'Advanced', 'settingsGroup.about':'Open source',
+  aboutPackage:'Package', aboutGitRepo:'Git repository', aboutNpmRepo:'npmjs package', aboutForkFrom:'Forked from', aboutLicense:'License',
   lastHarness: 'Use last selection',
   'setting.defaultHarness':'Default Harness for new sessions', 'setting.defaultHarness.hint':'Used when a new session first opens. You can switch manually; existing sessions keep their selection.',
   'setting.sidebarAgentBoard':'Show "Agents" board in sidebar', 'setting.sidebarAgentBoard.hint':'Shows the Agents status card in the left sidebar and compacts panel launchers into a horizontal icon bar; off keeps DSH\'s native vertical sidebar layout (session Harness icons remain visible).',
@@ -2111,7 +2114,12 @@ type SettingsSectionInjected = { hooks: { harnessSettings: ConfigForm<Settings> 
 type SettingsSectionProps = PropsRuntime<'settings.section'> & PropsLocale<'harness'> & InjectFace<SettingsSectionInjected>;
 type SettingField = keyof Settings;
 
-const SETTING_GROUPS = ['settingsGroup.sessions', 'settingsGroup.team', 'settingsGroup.advanced'] as const;
+const SETTING_GROUPS = ['settingsGroup.sessions', 'settingsGroup.team', 'settingsGroup.advanced', 'settingsGroup.about'] as const;
+const ABOUT_LINKS = {
+  git: 'https://github.com/songtianlun/dsh-harness-provider',
+  npm: `https://www.npmjs.com/package/${pkgMeta.name}`,
+  upstream: 'https://github.com/wangqiongkaka/dsh-harness-provider',
+} as const;
 const ADVANCED_FIELDS = ['requestTimeoutSeconds', 'sessionLoadTimeoutSeconds', 'toolOutputChars', 'branchContextChars',
   'catalogCacheSeconds', 'quotaCacheSeconds', 'antigravityQuotaSeconds', 'pluginCacheSeconds', 'recoveryCheckSeconds'] as const;
 /** Read only by a native process when it starts, so an edit waits for the next one. */
@@ -2315,6 +2323,28 @@ export function HarnessSettingsSection({ useHarnessSettings, form, loadAvailable
         <div className="hp-set-fields">{ADVANCED_FIELDS.map(field => row(field, number(field), 'field'))}</div>
         {row('acpStderr', toggle('acpStderr'), 'warn')}
       </div>}
+    </>)}
+    {group('settingsGroup.about', <>
+      <div className="hp-set-row hp-set-meta-row">
+        <span className="hp-set-title">{t('aboutPackage')}</span>
+        <span className="hp-set-meta-val">{pkgMeta.name} · v{pkgMeta.version}</span>
+      </div>
+      <div className="hp-set-row hp-set-meta-row">
+        <span className="hp-set-title">{t('aboutGitRepo')}</span>
+        <a className="hp-set-link" href={ABOUT_LINKS.git} target="_blank" rel="noopener noreferrer">{ABOUT_LINKS.git}</a>
+      </div>
+      <div className="hp-set-row hp-set-meta-row">
+        <span className="hp-set-title">{t('aboutNpmRepo')}</span>
+        <a className="hp-set-link" href={ABOUT_LINKS.npm} target="_blank" rel="noopener noreferrer">{ABOUT_LINKS.npm}</a>
+      </div>
+      <div className="hp-set-row hp-set-meta-row">
+        <span className="hp-set-title">{t('aboutForkFrom')}</span>
+        <a className="hp-set-link" href={ABOUT_LINKS.upstream} target="_blank" rel="noopener noreferrer">{ABOUT_LINKS.upstream}</a>
+      </div>
+      <div className="hp-set-row hp-set-meta-row">
+        <span className="hp-set-title">{t('aboutLicense')}</span>
+        <span className="hp-set-meta-val">{pkgMeta.license}</span>
+      </div>
     </>)}
   </div>;
 }
@@ -2796,6 +2826,10 @@ ${nativeContextColors}
 .hp-set-field .hp-set-hint{order:2}.hp-set-field .hp-set-error{order:3}
 .hp-set-field .hp-set-unit{width:100%}
 .hp-set-row.hp-set-warn{margin-top:18px;padding:12px 14px;border:.5px solid color-mix(in srgb,var(--dsw-alias-state-warn-primary) 40%,transparent);border-radius:12px;background:var(--dsw-alias-state-warn-tertiary)}
+.hp-set-meta-row{gap:6px 16px;padding:12px 0}
+.hp-set-meta-val{font-size:13px;line-height:20px;color:var(--dsw-alias-label-secondary);font-family:var(--dsw-font-mono,ui-monospace,monospace);overflow-wrap:anywhere}
+.hp-set-link{font-size:13px;line-height:20px;color:var(--dsw-alias-link);text-decoration:none;overflow-wrap:anywhere}
+@media(hover:hover){.hp-set-link:hover{text-decoration:underline}}
 @media(max-width:600px){.hp-set-row:not(:has(>.hp-set-control>.hp-switch)) .hp-set-control{margin-left:0}.hp-set-menu{left:0;right:auto}}
 /* Phone (host settings breakpoint): the group nav sticks to the top of the host's scrolling options pane (bg-layer-2) so jumps stay reachable on the long page. */
 @media(max-width:767px){.hp-set-builtin-edit:has(input+.hp-anchor){flex-wrap:wrap}.hp-set-builtin input+.hp-anchor{order:1;flex-basis:100%}.hp-set-nav{position:sticky;top:0;z-index:2;margin:-4px 0 -8px;padding:8px 0;background:var(--dsw-alias-bg-layer-2)}.hp-set-group{scroll-margin-top:72px}}

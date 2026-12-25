@@ -134,7 +134,7 @@ createRoot(document.querySelector('#root')).render(<App />);
     await expect(page.locator('.hp-set-warn').filter({hasText: 'ACP 调试输出'}).getByRole('switch', {name: 'ACP 调试输出'})).toBeVisible();
     // The group buttons scroll to their section without touching the location hash.
     const nav = page.getByRole('navigation', {name: '设置分组'});
-    assert.deepEqual(await nav.getByRole('button').allTextContents(), ['会话', '团队协作', '高级']);
+    assert.deepEqual(await nav.getByRole('button').allTextContents(), ['会话', '团队协作', '高级', '开源信息']);
     await nav.getByRole('button', {name: '高级'}).click();
     await expect.poll(() => page.evaluate(() => scrollY)).toBeGreaterThan(0);
     assert.equal(await page.evaluate(() => location.hash), '');
