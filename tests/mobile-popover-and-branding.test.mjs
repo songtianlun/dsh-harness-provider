@@ -295,3 +295,51 @@ test('sidebarAgentBoard 设置默认关闭不挂载 Agent 看板，实时切换�
   assert.equal(activeOverlays.has('harness-agents'), false, '再次关闭后应立即卸载 Agent 运行看板');
   assert.doesNotMatch(markSheet(), /\[class\*="_panelList"\]\{order:1/, '再次关闭后应恢复原生纵向面板样式');
 });
+
+test('外部 Harness 渲染上下文圆环时自动隐藏宿主重复的原生 ContextMeter，切回原生后恢复显示', async () => {
+  const script = await clientBundle();
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage({ viewport: { width: 640, height: 200 } });
+    await page.setContent('<div id="root"></div>');
+    await page.addScriptTag({ content: script });
+    const result = await page.evaluate(() => {
+      const { styles } = window.HarnessProvider;
+      document.head.append(Object.assign(document.createElement('style'), { textContent: styles }));
+      const dockHtml = (withExternal, nativeLabel) => `
+        <div data-composer-dock>
+          <span data-slot="conversation.composer.dock" style="display:contents">
+            <span data-slot-item><span class="stats">14 轮 322 步</span></span>
+            ${withExternal ? '<span data-slot-item><span class="hp-anchor"><button type="button" class="hp-ring" aria-label="上下文已用 34%">34%</button></span></span>' : ''}
+          </span>
+          <span class="ContextMeter_root_abc"><button type="button" aria-label="${nativeLabel}">100%</button></span>
+        </div>`;
+      const measure = (withExternal, nativeLabel) => {
+        document.getElementById('root').innerHTML = dockHtml(withExternal, nativeLabel);
+        const dock = document.querySelector('[data-composer-dock]');
+        const nativeWrap = dock.querySelector('.ContextMeter_root_abc');
+        const extBtn = dock.querySelector('.hp-ring');
+        const stats = dock.querySelector('.stats');
+        return {
+          nativeDisplay: getComputedStyle(nativeWrap).display,
+          extDisplay: extBtn ? getComputedStyle(extBtn).display : null,
+          statsDisplay: getComputedStyle(stats).display,
+        };
+      };
+      return {
+        extZh: measure(true, '上下文已用 100%'),
+        extEn: measure(true, '100% of context used'),
+        nativeZh: measure(false, '上下文已用 100%'),
+        nativeEn: measure(false, '100% of context used'),
+      };
+    });
+    assert.equal(result.extZh.nativeDisplay, 'none', '外部 Harness 中文界面应隐藏重复的宿主 ContextMeter');
+    assert.notEqual(result.extZh.extDisplay, 'none', '外部 Harness 自己的上下文圆环保持可见');
+    assert.notEqual(result.extZh.statsDisplay, 'none', '轮次/步数统计保持可见');
+    assert.equal(result.extEn.nativeDisplay, 'none', '外部 Harness 英文界面也应隐藏重复的宿主 ContextMeter');
+    assert.notEqual(result.nativeZh.nativeDisplay, 'none', '切回 DSH 原生会话（中文）应恢复显示宿主 ContextMeter');
+    assert.notEqual(result.nativeEn.nativeDisplay, 'none', '切回 DSH 原生会话（英文）应恢复显示宿主 ContextMeter');
+  } finally {
+    await browser.close();
+  }
+});

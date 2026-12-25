@@ -1,5 +1,11 @@
 # Harness 能力补齐
 
+## 外部 Harness 上下文圆环去重（2026-12-25，插件 0.2.20）
+
+- 现象：从 DSH 原生中途切换到外部 Harness 后，底部 `[data-composer-dock]` 会同时显示插件 `HarnessContext`（准确占用）和宿主硬编码渲染的旧版 `ContextMeter`（按原模型窗口估算的滞留读数）。
+- 修改：在 `client.tsx` 样式中新增 `[data-composer-dock]:has(.hp-ring)` 去重规则，外部 Harness 渲染上下文圆环时自动隐藏宿主重复的 `ContextMeter`（中英文 `aria-label` 均覆盖），切回 DSH 原生会话时自动恢复显示。
+- 验证：新增 `tests/mobile-popover-and-branding.test.mjs` 去重用例（旧代码失败、新代码通过）；构建后 4 组相关界面测试 33/33 全部通过。
+
 ## 左侧栏「Agent 运行」看板改为设置开关（默认关闭）（2026-12-25，插件 0.2.19）
 
 - 修改：

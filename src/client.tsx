@@ -2464,7 +2464,8 @@ const nativeContextColors = `${hostContextRing()}{--hp-usage-color:var(--dsw-ali
 ${hostContextRing(70, 89)}{--hp-usage-color:var(--dsw-alias-state-warn-primary)}
 ${hostContextRing(90, 100)}{--hp-usage-color:var(--dsw-alias-state-error-primary)}
 :is(${hostContextRing()})>svg>circle:first-child{stroke:var(--hp-usage-color);stroke-opacity:.2}
-:is(${hostContextRing()})>svg>circle:last-child{stroke:var(--hp-usage-color)}`;
+:is(${hostContextRing()})>svg>circle:last-child{stroke:var(--hp-usage-color)}
+[data-composer-dock]:has(.hp-ring)>:not([data-slot]):not(.hp-anchor):has(button[aria-label^="上下文已用 "]:not(.hp-ring),button[aria-label$="% of context used"]:not(.hp-ring)){display:none}`;
 const styles = `
 .hp-root{display:flex;align-items:center;gap:12px;min-width:0;font-size:13px;line-height:20px;color:var(--dsw-alias-label-primary)}
 .hp-anchor{position:relative;display:inline-flex;min-width:0}
