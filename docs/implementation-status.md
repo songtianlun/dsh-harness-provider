@@ -1,5 +1,29 @@
 # Harness 能力补齐
 
+## 左上角新会话恢复、移动端选择框防溢出与 Antigravity 官方图标（2026-12-25，插件 0.2.18）
+
+- 修改：
+  - 侧边栏与顶栏恢复展示宿主「新会话」按钮，保留水平面板图标栏与 Agent 看板顺序。
+  - 重写 `useOnScreen` 支持左/右/自动对齐浮层，按 `visualViewport` 实时限制 16px 视口边距与可用纵向高度，并接入 `HarnessSelect`、`HarnessModel`、`ContextRing`、`DispatchPick`、`SettingSelect`、`SecretPanel` 等所有选择框。
+  - 将侧边栏 Antigravity 图标替换为 `antigravity.google/press` 官方矢量路径与四色渐变（已关闭会话自动回退为官方轮廓单色灰）。
+- 验证：新增 `tests/mobile-popover-and-branding.test.mjs` 并更新 `tests/plugin-mentions.test.mjs`，新测试在改动前代码上均失败；构建后 10 组客户端与界面测试 103/103 全部通过。
+
+## Antigravity 跳过审批选项（2026-12-25，插件 0.2.17）
+
+- 背景：插件原先已通过追加 `bypassPermissions` 实现 Antigravity 的全自动批准：spawn 时传 `--dangerously-skip-permissions`，文件修改、命令与 MCP 工具调用由 agy 自动批准；切入或切出该模式会关闭当前 agy 进程，下一轮以新参数恢复。此前界面显示为“完全权限”，没有行为说明。
+- 修改：Antigravity 的该模式在权限菜单和设置选择器中显示为“跳过审批”/“Skip approvals”，会话权限菜单项附说明（以 `--dangerously-skip-permissions` 启动 agy，文件修改、命令和 MCP 工具调用自动批准，不再询问，下次启动 agy 进程生效）；服务端追加模式的 label 与 description 同步更新。内部 id 仍为 `bypassPermissions`，绑定无需迁移，原有启动参数与重启行为不变。
+- 验证：`agy --help` 确认 `--dangerously-skip-permissions` 会自动批准全部工具权限请求。新增断言在旧实现上均失败（服务端标签实际为“完全访问”，前端实际为“完全权限”且没有说明），当前通过；原有 spawn 参数与切入/切出关闭进程断言继续通过。`npm run build` 通过；全量测试 548 项，542 通过、4 失败、2 跳过，失败项与 0.2.16 记录相同（Codex ACP v2 协商、agent-team 原生队友超时、ForkDialogOverlay 的 `/Users` 路径、子代理指南缺少参考包解析）；类型检查仍是未改动文件上的 30 个既有错误。
+
+## Antigravity 自动权限回退（2026-12-25，插件 0.2.16）
+
+- 现象与根因：切到 Antigravity 后每轮失败，报“这个 Harness 不支持权限模式 auto”。本机 `agy` 1.5.29 的 ACP `session/new` 只声明 `default`、`accept-edits`、`plan`（插件另外追加 `bypassPermissions`）；自动模式受账号/版本条件限制。插件把 Antigravity 初始权限固定为 `auto`，`startingPermission` 在未设置或设置中的模式不可用时回到该初始值却不检查目录；旧绑定把 `auto` 持久化下来；`AcpAdapter.#applyHints` 对 Antigravity 目录里没有的模式直接抛错。Claude Code 自身会降级，Antigravity 没有对应的回退。
+- 修复：`startingPermission` 接受目录给出的默认模式，Antigravity 初始 `auto` 不在目录中时改用它；`bind` 对 Antigravity 读取能力目录，使新绑定和切换直接落到目录里存在的模式（其他 Harness 仍只在设置项需要时读取）；`#applyHints` 把旧绑定中的 `auto` 回退到 `default`（仍直接拒绝其他未知模式）。README 同步初始默认说明。
+- 验证：新增两条测试，旧实现下失败，当前通过：
+  - `tests/harness-switch.test.mjs`：目录没有 `auto` 时，切换/设置中的 `auto` 绑定为目录的默认模式。
+  - `tests/antigravity-delegation.test.mjs`：旧绑定以 `auto` 打开（create 与 resume）回退到 `default`，未知模式仍失败。
+  - `npm run build` 通过。全量测试（`node --test --test-timeout=60000 --test-force-exit tests/*.test.mjs`）548 项，542 通过、4 失败、2 跳过。4 项均与本次改动无关：Codex ACP v2 协商、agent-team 外部 Lead 等原生队友超时、ForkDialogOverlay 写死 `/Users` 目录、子代理指南测试因本环境用已安装 DSH 包重建参考目录而解析不到 `@deepseek-ai/dsh-client-store`。
+  - `npm run typecheck` 在本环境有 30 个错误，全部位于未改动的 `src/client.tsx`（14）和 `src/agent-board-view.tsx`（16）；临时还原本改动后仍是同样 30 个错误，未新增。当前环境缺少 `../../deepseek-harness` 参考源码，使用已安装 DSH 0.3.0-rc.4 的包和 React 19 类型检查；这不是本次改动带来的。
+
 ## 兼容 DSH 0.3.0-rc.5（2026-12-24，插件 0.2.15）
 
 - `295fe0d` 为 9 个 DSH peer 追加精确版本 `0.3.0-rc.5`；桌面版内置的 Cordis `4.2.1` 和 Schemastery `3.20.1` 已在支持范围内。本次把插件版本升到 0.2.15，与 0.2.14（不接受 rc.5）区分。

@@ -1176,7 +1176,7 @@ export class HarnessService extends TypertRemoteService {
       const modes = inspection.permissionModes?.modes ?? [];
       const dispatched = confirmed.permission ?? this.settings().dispatchPermissions?.[effective.harness];
       if (dispatched && !modes.some(mode => mode.id === dispatched)) throw new Error(`设置中为 ${this.labelOf(effective.harness)} 指定的队友权限 ${dispatched} 已不可用；请用户在设置的“派发默认设置”中改选`);
-      const mode = dispatched ?? this.startingPermission(effective.harness, modes) ?? inspection.permissionModes?.defaultModeId;
+      const mode = dispatched ?? this.startingPermission(effective.harness, modes, inspection.permissionModes?.defaultModeId) ?? inspection.permissionModes?.defaultModeId;
       const starting = await this.startingModel(effective.harness, cwd, effective, true);
       const useWorktree = await this.resolveTeammateWorktree(parent, lead, effective, cwd, Boolean(parentBinding?.delegation?.worktree), signal);
       if (useWorktree) {
@@ -1756,12 +1756,16 @@ export class HarnessService extends TypertRemoteService {
 
   /**
    * The mode a session of an external Harness starts in: the one set in Settings while the Harness still offers it (`modes`
-   * unknown: taken as offered), else its initial default, written unchecked as before (Claude Code itself falls back when
-   * its model lacks `auto`).
+   * unknown: taken as offered), else its initial default. Antigravity's initial `auto` is account-gated, so when the catalog
+   * does not offer it the session takes the catalog's default mode; Claude Code itself falls back when its model lacks `auto`.
    */
-  private startingPermission(harness: string, modes?: readonly { id: string }[]): string | undefined {
+  private startingPermission(harness: string, modes?: readonly { id: string }[], fallback?: string): string | undefined {
     const configured = this.harnessConfig(harness).permission, kind = this.kindOf(harness);
-    return configured && (!modes || modes.some(mode => mode.id === configured)) ? configured : kind && INITIAL_PERMISSION[kind];
+    if (configured && (!modes || modes.some(mode => mode.id === configured))) return configured;
+    const initial = kind && INITIAL_PERMISSION[kind];
+    // Antigravity's auto mode is account-gated: when the installed agy does not advertise it, use the mode the catalog reports instead.
+    if (kind === 'antigravity' && initial && modes?.length && !modes.some(mode => mode.id === initial)) return fallback ?? 'default';
+    return initial;
   }
 
   /** Puts a native session on the DSH row of Settings: its model / thinking and permission preset, each set only while still offered. */
@@ -2090,9 +2094,12 @@ export class HarnessService extends TypertRemoteService {
     if (!cwd) throw new Error('请先连接工作目录');
     const binding: Binding = { version: 1, sessionId, harness, cwd, locked: false };
     const config = this.harnessConfig(harness);
-    // Only a Settings pick needs the catalog read; without a catalog to check, the configured mode is still taken.
-    const inspection = config.model || config.thinking || config.permission ? await this.inspection(binding) : { error: '' };
-    const permission = this.startingPermission(harness, 'error' in inspection ? undefined : inspection.permissionModes?.modes ?? []);
+    // Only a Settings pick needs the catalog read; Antigravity is also read because its initial default (`auto`) is account-gated.
+    // Without a catalog to check, the configured mode is still taken.
+    const inspection = config.model || config.thinking || config.permission || this.kindOf(harness) === 'antigravity'
+      ? await this.inspection(binding) : { error: '' };
+    const permission = this.startingPermission(harness, 'error' in inspection ? undefined : inspection.permissionModes?.modes ?? [],
+      'error' in inspection ? undefined : inspection.permissionModes?.defaultModeId);
     const parsed = permission === undefined ? undefined : harnessPermissionModeIdSchema.safeParse(permission);
     if (parsed?.success) binding.permission = parsed.data;
     if (!('error' in inspection)) {

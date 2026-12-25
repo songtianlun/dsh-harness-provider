@@ -259,7 +259,7 @@ test('workspace header gains a collapse-all button that folds every expanded pro
  } finally { await browser.close(); }
 });
 
-test('sidebar hides New Session and moves panel entries to a horizontal icon bar above the Agent board', async () => {
+test('sidebar keeps New Session visible and moves panel entries to a horizontal icon bar above the Agent board', async () => {
  const require=createRequire(resolve('node_modules/@deepseek-ai/dsh-client-ui-skill/package.json'));
  const bundle=await build({stdin:{contents:await readFile('src/client.tsx','utf8')+'\nexport {syncPanelTooltips,markStyles};',resolveDir:resolve('src'),loader:'tsx'},bundle:true,write:false,platform:'node',format:'cjs',jsx:'automatic',external:['react','react/jsx-runtime','react-dom','@deepseek-ai/dsh-client-ui-primitives']});
  const module={exports:{}};
@@ -324,6 +324,8 @@ test('sidebar hides New Session and moves panel entries to a horizontal icon bar
    return {
     newSessionDisplay:getComputedStyle(document.querySelector('.h_newSessionRow')).display,
     logoBottom:rect('.h_logoRow').bottom,
+    newSessionTop:rect('.h_newSessionRow').top,
+    newSessionBottom:rect('.h_newSessionRow').bottom,
     navTop:rect('.h_panelList').top,
     navBottom:rect('.h_panelList').bottom,
     agentsTop:rect('[data-hp-agents]').top,
@@ -344,8 +346,9 @@ test('sidebar hides New Session and moves panel entries to a horizontal icon bar
     listHeight:Math.round(listArea.getBoundingClientRect().height),
    };
   });
-  assert.equal(expanded.newSessionDisplay,'none','New Session is hidden in expanded sidebar');
-  assert.ok(expanded.navTop>=expanded.logoBottom-1&&expanded.navBottom<=expanded.agentsTop+1,'panel bar sits between logo row and Agent board');
+  assert.notEqual(expanded.newSessionDisplay,'none','New Session stays visible in expanded sidebar');
+  assert.ok(expanded.newSessionTop>=expanded.logoBottom-1&&expanded.newSessionBottom<=expanded.navTop+1,'New Session sits between logo row and panel bar');
+  assert.ok(expanded.navTop>=expanded.newSessionBottom-1&&expanded.navBottom<=expanded.agentsTop+1,'panel bar sits between New Session and Agent board');
   assert.ok(expanded.agentsBottom<=expanded.regionTop+1&&expanded.regionTop<expanded.footTop,'Agent board sits above workspaces and footer');
   assert.equal(new Set(expanded.rowTops).size,1,'all panel icons share one horizontal row');
   for (let i=1;i<expanded.rowLefts.length;i++) assert.ok(expanded.rowLefts[i]>expanded.rowLefts[i-1],'panel icons run left to right');
@@ -364,7 +367,7 @@ test('sidebar hides New Session and moves panel entries to a horizontal icon bar
   assert.equal(expanded.listScrollable,true,'workspace list keeps scrolling below the Agent board');
   assert.ok(expanded.listHeight>200,'workspace list fills the remaining vertical space');
 
-  // Collapsed sidebar: hide New Session, Agent board, panel launchers, workspaces and footer, and hide the leading New Session control while keeping the reopen button.
+  // Collapsed sidebar: keep New Session and reopen controls while hiding Agent board, panel launchers, workspaces and footer.
   await page.evaluate(()=>document.querySelector('.h_root').classList.add('h_collapsed'));
   await sync();
   const rail=await page.evaluate(()=>{
@@ -383,29 +386,31 @@ test('sidebar hides New Session and moves panel entries to a horizontal icon bar
    };
   });
   assert.notEqual(rail.logoDisplay,'none','collapsed sidebar keeps the toggle row to reopen');
-  assert.equal(rail.newSessionDisplay,'none','New Session stays hidden when collapsed');
+  assert.notEqual(rail.newSessionDisplay,'none','New Session stays visible when collapsed');
   assert.equal(rail.agentsDisplay,'none','Agent board is hidden when collapsed');
   assert.equal(rail.panelListDisplay,'none','panel launchers are hidden when collapsed');
   assert.equal(rail.regionDisplay,'none','workspaces are hidden when collapsed');
   assert.equal(rail.footDisplay,'none','footer is hidden when collapsed');
   assert.notEqual(rail.leadingOpenerDisplay,'none','macOS leading reopen button stays visible');
-  assert.equal(rail.leadingNewDisplay,'none','macOS leading New Session button is hidden');
+  assert.notEqual(rail.leadingNewDisplay,'none','macOS leading New Session button stays visible');
   assert.deepEqual(rail.titles,[null,null,null,null],'collapsed sidebar removes plugin titles');
 
-  // Legacy host markup (no scrollRegion/newSessionRow wrapper): still hides New Session and places the icon bar above Agent board.
+  // Legacy host markup (no scrollRegion/newSessionRow wrapper): keeps New Session visible and places the icon bar above Agent board.
   await page.setContent(pageHtml({legacy:true}));
   await sync();
   const legacy=await page.evaluate(()=>{
    const rows=[...document.querySelectorAll('.h_panelRow')];
    return {
     newSessionDisplay:getComputedStyle(document.querySelector('.h_newSession')).display,
+    newSessionBottom:document.querySelector('.h_newSession').getBoundingClientRect().bottom,
+    navTop:document.querySelector('.h_panelList').getBoundingClientRect().top,
     navBottom:document.querySelector('.h_panelList').getBoundingClientRect().bottom,
     agentsTop:document.querySelector('[data-hp-agents]').getBoundingClientRect().top,
     rowTops:rows.map(r=>Math.round(r.getBoundingClientRect().top)),
    };
   });
-  assert.equal(legacy.newSessionDisplay,'none','legacy New Session button is hidden');
-  assert.ok(legacy.navBottom<=legacy.agentsTop+1,'legacy panel bar sits above Agent board');
+  assert.notEqual(legacy.newSessionDisplay,'none','legacy New Session button stays visible');
+  assert.ok(legacy.newSessionBottom<=legacy.navTop+1&&legacy.navBottom<=legacy.agentsTop+1,'legacy panel bar sits between New Session and Agent board');
   assert.equal(new Set(legacy.rowTops).size,1,'legacy panel icons sit in one horizontal row');
 
   // Phone drawer (dsh-remote-control active): desktop sidebar rules step aside and do not set plugin titles.

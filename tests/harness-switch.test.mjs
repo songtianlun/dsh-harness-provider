@@ -771,6 +771,28 @@ test('外部权限缺失时切换保守映射，不继承宿主完全访问权�
   } finally { await f.close(); }
 });
 
+test('Antigravity 不提供自动模式时，新绑定和设置中的自动都落到目录给出的默认模式', async () => {
+  const adapters = {
+    codex: { isInstalled: () => true, inspect: async () => inspectReady('codex'), async close() {} },
+    'claude-code': { isInstalled: () => true, inspect: async () => inspectReady('claude-code'), async close() {} },
+    antigravity: { isInstalled: () => true, inspect: async () => ({
+      ...inspectReady('antigravity'),
+      permissionModes: { modes: [{ id: 'default', label: 'Default' }, { id: 'accept-edits', label: 'Accept edits' }, { id: 'plan', label: 'Plan' }], defaultModeId: 'default' },
+    }), async close() {} },
+  };
+  const f = await createServiceFixture({ adapters });
+  try {
+    f.makeAgent('unset');
+    await f.h.bindings.write({ version: 1, sessionId: 'unset', harness: 'codex', cwd: f.root, locked: true });
+    assert.equal((await f.h.select({ sessionId: 'unset', harness: 'antigravity' })).permission, 'default');
+
+    f.configs.antigravity = { permission: 'auto' };
+    f.makeAgent('configured');
+    await f.h.bindings.write({ version: 1, sessionId: 'configured', harness: 'codex', cwd: f.root, locked: true });
+    assert.equal((await f.h.select({ sessionId: 'configured', harness: 'antigravity' })).permission, 'default', '设置中的 auto 已不提供时回落到目录默认模式');
+  } finally { await f.close(); }
+});
+
 test('继承分支 clear 后切换与再次分支均不复活历史，明确选择清理前消息仍可分支', async () => {
   const f = await createServiceFixture();
   try {

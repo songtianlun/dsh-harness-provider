@@ -116,6 +116,7 @@ const zh = {
   permissionAria: '权限模式', 'mode.blocked': '尚未授权', 'mode.plan': '计划模式', 'mode.default': '默认', 'mode.acceptEdits': '接受编辑', 'mode.accept-edits': '接受编辑', 'mode.auto': '自动',
   'wb.fullAccess': '完全访问权限', 'wb.bypassPermissions': '跳过常规审批', 'wb.dontAsk': '拒绝需审批的操作', 'wb.default': '请求批准',
   'mode.bypassPermissions': '完全权限', 'mode.dangerFullAccess': '完全权限', 'mode.workspaceWrite': '工作区可写', 'mode.readOnly': '只读',
+  'mode.skipApprovals': '跳过审批', 'mode.skipApprovals.hint': '以 --dangerously-skip-permissions 启动 agy：文件修改、命令和 MCP 工具调用都会自动批准，不再询问。下次启动 agy 进程时生效。',
   'codex.workspace-write': '请求批准', 'codex.agent': '帮我批准', 'codex.agent-full-access': '完全访问权限', 'codex.read-only': '只读',
   'codex.workspace-write.hint': '编辑工作区外的文件和使用互联网时始终询问',
   'codex.agent.hint': '仅对检测到的风险操作请求批准',
@@ -214,6 +215,7 @@ const en: Record<keyof typeof zh,string> = {
   permissionAria:'Permission mode', 'mode.blocked':'Access not granted', 'mode.plan':'Plan mode', 'mode.default':'Default', 'mode.acceptEdits':'Accept edits', 'mode.accept-edits':'Accept edits', 'mode.auto':'Auto mode',
   'wb.fullAccess': 'Full access', 'wb.bypassPermissions': 'Bypass standard approvals', 'wb.dontAsk': 'Deny actions requiring approval', 'wb.default': 'Ask for approval',
   'mode.bypassPermissions':'Full access', 'mode.dangerFullAccess':'Full access', 'mode.workspaceWrite':'Workspace write', 'mode.readOnly':'Read-only',
+  'mode.skipApprovals':'Skip approvals', 'mode.skipApprovals.hint':'Starts agy with --dangerously-skip-permissions: file edits, commands, and MCP tool calls are approved automatically without prompting. Takes effect on the next agy process start.',
   'codex.workspace-write': 'Ask for approval', 'codex.agent': 'Approve for me', 'codex.agent-full-access': 'Full access', 'codex.read-only': 'Read-only',
   'codex.workspace-write.hint': 'Always ask before editing files outside the workspace or accessing the internet',
   'codex.agent.hint': 'Only ask for actions detected as potentially unsafe',
@@ -452,22 +454,63 @@ function useDismiss(open: boolean, close: () => void, ref: React.RefObject<HTMLE
   }, [open, close, ref]);
 }
 /**
- * For a popover that opens from its trigger's left edge: where that runs past the right edge of the screen (the composer
- * row on a phone), it is pulled back inside. `deps` are whatever changes its presence or width.
+ * Keeps a popover within the viewport horizontally (supporting both left- and right-aligned triggers) and caps its
+ * height to the available vertical space so menus never clip off mobile screens. `deps` are whatever changes its
+ * presence, pane, or content.
  */
-function useOnScreen<E extends HTMLElement>(deps: unknown[]) {
+function useOnScreen<E extends HTMLElement>(deps: unknown[], align: 'left' | 'right' | 'auto' = 'left') {
   const ref = useRef<E>(null);
   useLayoutEffect(() => {
     const node = ref.current;
     if (!node) return;
+    let raf = 0;
     const fit = () => {
-      node.style.left = '0px';
-      const over = node.getBoundingClientRect().right - (document.documentElement.clientWidth - 16);
-      if (over > 0) node.style.left = `${-over}px`;
+      const vw = Math.min(document.documentElement.clientWidth || window.innerWidth, window.visualViewport?.width ?? Infinity);
+      const vh = Math.min(document.documentElement.clientHeight || window.innerHeight, window.visualViewport?.height ?? Infinity);
+      const margin = 16;
+      const rightAligned = align === 'right' || (align === 'auto' && vw > 600);
+      const parent = node.offsetParent instanceof HTMLElement ? node.offsetParent : null;
+      const parentRect = parent?.getBoundingClientRect();
+      const originLeft = parent && parentRect ? parentRect.left + parent.clientLeft : 0;
+      const originRight = parent && parentRect ? originLeft + parent.clientWidth : vw;
+      const rect = node.getBoundingClientRect();
+      const naturalLeft = rightAligned ? originRight - rect.width : originLeft;
+      const naturalRight = naturalLeft + rect.width;
+      let dx = 0;
+      if (naturalRight > vw - margin) dx = (vw - margin) - naturalRight;
+      if (naturalLeft + dx < margin) dx = margin - naturalLeft;
+      const nextLeft = rightAligned ? 'auto' : `${Math.round(dx)}px`;
+      const nextRight = rightAligned ? `${Math.round(-dx)}px` : 'auto';
+      if (node.style.left !== nextLeft) node.style.left = nextLeft;
+      if (node.style.right !== nextRight) node.style.right = nextRight;
+      const cs = getComputedStyle(node);
+      const opensUpward = cs.bottom !== 'auto' && cs.top === 'auto';
+      const opensDownward = cs.top !== 'auto' && cs.bottom === 'auto';
+      if (opensUpward) {
+        const available = Math.floor(rect.bottom - margin);
+        const nextMaxH = available > 0 && available < 360 ? `${Math.max(96, available)}px` : '';
+        if (node.style.maxHeight !== nextMaxH) node.style.maxHeight = nextMaxH;
+      } else if (opensDownward) {
+        const available = Math.floor(vh - rect.top - margin);
+        const nextMaxH = available > 0 && available < 360 ? `${Math.max(96, available)}px` : '';
+        if (node.style.maxHeight !== nextMaxH) node.style.maxHeight = nextMaxH;
+      }
+    };
+    const scheduleFit = () => {
+      if (raf) return;
+      raf = requestAnimationFrame(() => { raf = 0; fit(); });
     };
     fit();
-    window.addEventListener('resize', fit);
-    return () => window.removeEventListener('resize', fit);
+    window.addEventListener('resize', scheduleFit);
+    window.visualViewport?.addEventListener('resize', scheduleFit);
+    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(scheduleFit) : null;
+    ro?.observe(node);
+    return () => {
+      if (raf) cancelAnimationFrame(raf);
+      window.removeEventListener('resize', scheduleFit);
+      window.visualViewport?.removeEventListener('resize', scheduleFit);
+      ro?.disconnect();
+    };
   }, deps);
   return ref;
 }
@@ -704,12 +747,14 @@ function permissionMenu(t: T, harness: string, modes: Models['permissionModes'])
   const kind = harnessKind(harness);
   const name = (id: string, fallback: string) => {
     if (harness === 'dsh') return nativePresetLabel(t, id, fallback);
+    if (harness === 'antigravity' && id === 'bypassPermissions') return t('mode.skipApprovals');
     if (id === 'default' && (kind === 'pi' || isFullAccessOnly(kind))) return t('mode.agent-full-access');
     if (kind === 'workbuddy' && `wb.${id}` in zh) return t(`wb.${id}` as Key);
     const key = `codex.${id}` as Key;
     return kind === 'codex' && key in zh ? t(key) : modeLabel(t, id, fallback);
   };
   const hint = (id: string) => {
+    if (harness === 'antigravity' && id === 'bypassPermissions') return t('mode.skipApprovals.hint');
     const key = `codex.${id}.hint` as Key;
     return kind === 'codex' && key in zh ? t(key) : undefined;
   };
@@ -780,6 +825,7 @@ function DispatchPick({ harness, pick, load, disabled, onChange, unset, defaultL
   const permissionText = permission?.value ? permissionName(permission.value, modes.find(mode => mode.id === permission.value)?.label ?? permission.value) : undefined;
   const defaultMode = modes.find(mode => mode.id === catalog?.defaultPermissionModeId);
   const defaultPermissionText = defaultMode && permissionName(defaultMode.id, defaultMode.label);
+  const menu = useOnScreen<HTMLDivElement>([open, pane, catalog], 'left');
   return <div ref={root} className="hp-anchor">
     <button type="button" className="hp-chip" aria-label={t('pickModel', { harness: name })} aria-haspopup="menu" aria-expanded={open}
       title={`${name} · ${modelLabel}${effortText ? ` · ${effortText}` : ''}${permissionText ? ` · ${permissionText}` : ''}`} disabled={disabled} onClick={() => { if (open) close(); else setOpen(true); }}>
@@ -788,7 +834,7 @@ function DispatchPick({ harness, pick, load, disabled, onChange, unset, defaultL
       {permissionText && <span className="hp-chip-effort">· {permissionText}</span>}
       <Chevron open={open} />
     </button>
-    {open && <div className="hp-menu hp-menu-left" role="menu" aria-label={t('pickModel', { harness: name })} aria-busy={!catalog}>
+    {open && <div ref={menu} className="hp-menu hp-menu-left" role="menu" aria-label={t('pickModel', { harness: name })} aria-busy={!catalog}>
       {pane === 'root' && <>
         <Cell label={t('menuModel')} value={pick.model ? modelLabel : withDefault(defaultModel)} onClick={() => setPane('model')} />
         {(!catalog || efforts.length > 0) && <Cell label={t('menuEffort')} value={effortText ?? withDefault(defaultEffortText)} onClick={() => setPane('effort')} />}
@@ -1110,6 +1156,7 @@ function ContextRing({ usage, t }: { usage: Usage | undefined; t: T }) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLSpanElement>(null);
   const close = useCallback(() => setOpen(false), []);
+  const popover = useOnScreen<HTMLDivElement>([open], 'right');
   useDismiss(open, close, root);
   if (!usage || usage.contextUsedTokens === null || !usage.contextWindowTokens) return null;
   const ratio = Math.min(1, usage.contextUsedTokens / usage.contextWindowTokens);
@@ -1122,7 +1169,7 @@ function ContextRing({ usage, t }: { usage: Usage | undefined; t: T }) {
       </svg>
       <span>{percent}%</span>
     </button>
-    {open && <div className="hp-panel hp-panel-right" role="dialog" aria-label={t('contextAria')}>
+    {open && <div ref={popover} className="hp-panel hp-panel-right" role="dialog" aria-label={t('contextAria')}>
       <div className="hp-panel-head"><span className="hp-muted">{t('contextUsed')}</span><span className={`hp-percent${level}`}>{percent}%</span>
         <span className="hp-figure">{compact(usage.contextUsedTokens)} / {compact(usage.contextWindowTokens)}</span></div>
       <div className="hp-bar hp-bar-context"><span className={`hp-bar-fill hp-bar-messages${level}`} style={{ width: `${percent}%` }} /></div>
@@ -1703,6 +1750,7 @@ export function SecretPanel({ sessionId, read, answer }: { sessionId: string; re
   const [closed, setClosed] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
+  const panel = useOnScreen<HTMLFormElement>([pending?.id, closed], 'left');
   if (!pending || pending.id === closed) return null;
   async function submit(form: HTMLFormElement, cancelled = false) {
     if (!pending) return;
@@ -1719,7 +1767,7 @@ export function SecretPanel({ sessionId, read, answer }: { sessionId: string; re
     catch { setError(true); }
     finally { setBusy(false); }
   }
-  return <form key={pending.id} className="hp-secret" aria-label={pending.title} aria-busy={busy} autoComplete="off"
+  return <form ref={panel} key={pending.id} className="hp-secret" aria-label={pending.title} aria-busy={busy} autoComplete="off"
     onSubmit={event => { event.preventDefault(); void submit(event.currentTarget); }}>
     <strong>{pending.title}</strong>
     <p>保密答复仅发送给当前 Harness，不保存到 DSH 对话记录。</p>
@@ -1754,6 +1802,7 @@ export function HarnessSelect({ sessionId, useSessions, read, select, quota, sub
   const generation = useRef(0);
   const root = useRef<HTMLDivElement>(null);
   const close = useCallback(() => setOpen(false), []);
+  const menu = useOnScreen<HTMLDivElement>([open, sharedAvailable.length, state?.harness], 'left');
   useDismiss(open, close, root);
   const summary = useSessions(s => s.byId[sessionId]);
   useEffect(() => {
@@ -1822,7 +1871,7 @@ export function HarnessSelect({ sessionId, useSessions, read, select, quota, sub
         disabled={disabled} onClick={() => setOpen(v => !v)}>
         <span className="hp-chip-label">{harnessLabel(current, t)}</span><Chevron open={open} />
       </button>
-      {open && <div className="hp-menu hp-menu-left" role="menu" aria-label={t('harness')}>
+      {open && <div ref={menu} className="hp-menu hp-menu-left" role="menu" aria-label={t('harness')}>
         {menuHarnesses.map(id => <Option key={id} label={harnessLabel(id, t)} selected={current === id} onClick={() => void choose(id)} />)}
       </div>}
     </div>
@@ -1921,6 +1970,7 @@ export function HarnessModel({ sessionId, locked, useSessions, read, models, log
   const generation = useRef(0);
   const root = useRef<HTMLDivElement>(null);
   const close = useCallback(() => { setLogin(value => value === 'done' ? undefined : value); setOpen(false); setPane('root'); }, []);
+  const menu = useOnScreen<HTMLDivElement>([open, pane, catalogState], 'right');
   useEffect(() => subscribe(() => setReload(n => n + 1)), [subscribe]);
   useEffect(() => { if (open) setReload(n => n + 1); }, [open]);
   useDismiss(open, close, root);
@@ -1973,7 +2023,7 @@ export function HarnessModel({ sessionId, locked, useSessions, read, models, log
         {effortText && <span className="hp-chip-effort">· {effortText}</span>}
         <Chevron open={open} />
       </button>
-      {open && <div className="hp-menu hp-menu-right" role="menu" aria-label={t('model')} aria-busy={!catalog}>
+      {open && <div ref={menu} className="hp-menu hp-menu-right" role="menu" aria-label={t('model')} aria-busy={!catalog}>
         {pane === 'root' && <>
           <Cell label={t('menuModel')} value={modelLabel} onClick={() => setPane('model')} />
           {state.harness === 'workbuddy' && <button type="button" role="menuitem" className="hp-cell" disabled={disabled || !!login}
@@ -2058,12 +2108,13 @@ function SettingSelect({ value, options, label, disabled, onChange }: { value: s
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const close = useCallback(() => setOpen(false), []);
+  const menu = useOnScreen<HTMLDivElement>([open, options.length], 'auto');
   useDismiss(open, close, root);
   return <div ref={root} className="hp-anchor">
     <button type="button" className="hp-set-select" aria-label={label} aria-haspopup="menu" aria-expanded={open} disabled={disabled} onClick={() => setOpen(!open)}>
       <span>{options.find(option => option.value === value)?.label ?? value}</span><Chevron open={open} />
     </button>
-    {open && <div className="hp-menu hp-set-menu" role="menu" aria-label={label}>
+    {open && <div ref={menu} className="hp-menu hp-set-menu" role="menu" aria-label={label}>
       {options.map(option => <Option key={option.value} label={option.label} selected={option.value === value} onClick={() => { close(); if (option.value !== value) onChange(option.value); }} />)}
     </div>}
   </div>;
@@ -2419,7 +2470,7 @@ const styles = `
 .hp-quota-ring{flex:none}
 .hp-bar-fill{display:block;height:100%;border-radius:999px;background:var(--dsw-alias-state-success-primary)}
 .hp-bar-fill.hp-warn{background:var(--dsw-alias-state-warn-primary)}.hp-bar-fill.hp-danger{background:var(--dsw-alias-state-error-primary)}
-.hp-menu{position:absolute;bottom:calc(100% + 8px);z-index:100;display:flex;flex-direction:column;box-sizing:border-box;width:max-content;min-width:240px;max-width:min(420px,calc(100vw - 32px));max-height:min(360px,calc(100vh - 96px));overflow-y:auto;padding:4px;border:0;border-radius:20px;background:var(--dsw-specific-menu);--dsw-elevation-stroke-color:var(--dsw-alias-border-l1);box-shadow:var(--dsw-elevation-prominent);color:var(--dsw-alias-label-primary);text-align:left;-webkit-backdrop-filter:var(--dsw-menu-backdrop-filter);backdrop-filter:var(--dsw-menu-backdrop-filter)}
+.hp-menu{position:absolute;bottom:calc(100% + 8px);z-index:100;display:flex;flex-direction:column;box-sizing:border-box;width:max-content;min-width:min(240px,calc(100vw - 32px));max-width:min(420px,calc(100vw - 32px));max-height:min(360px,calc(100dvh - 96px));overflow-y:auto;padding:4px;border:0;border-radius:20px;background:var(--dsw-specific-menu);--dsw-elevation-stroke-color:var(--dsw-alias-border-l1);box-shadow:var(--dsw-elevation-prominent);color:var(--dsw-alias-label-primary);text-align:left;-webkit-backdrop-filter:var(--dsw-menu-backdrop-filter);backdrop-filter:var(--dsw-menu-backdrop-filter)}
 .hp-menu-left,.hp-panel-left{left:0}.hp-menu-right,.hp-panel-right{right:0}
 .hp-cell{box-sizing:border-box;display:flex;align-items:center;gap:8px;width:100%;height:40px;padding:0 10px;border:none;border-radius:10px;background:transparent;color:var(--dsw-alias-label-primary);font:inherit;font-size:14px;line-height:22px;text-align:left;cursor:pointer}
 .hp-cell:hover{background:var(--dsw-alias-interactive-bg-hover)}
@@ -2459,7 +2510,7 @@ const styles = `
 .hp-track{fill:none;stroke:var(--hp-usage-color);stroke-opacity:.2;stroke-width:2}
 .hp-fill{fill:none;stroke:var(--hp-usage-color);stroke-width:2;stroke-linecap:round}
 ${nativeContextColors}
-.hp-panel{position:absolute;bottom:calc(100% + 8px);z-index:100;box-sizing:border-box;width:264px;padding:12px;border:0;border-radius:12px;background:var(--dsw-specific-menu);--dsw-elevation-stroke-color:var(--dsw-alias-border-l1);box-shadow:var(--dsw-elevation-prominent);font-size:12px;line-height:20px;font-weight:400;color:var(--dsw-alias-label-secondary);text-align:left;white-space:normal;cursor:default;-webkit-backdrop-filter:var(--dsw-menu-backdrop-filter);backdrop-filter:var(--dsw-menu-backdrop-filter)}
+.hp-panel{position:absolute;bottom:calc(100% + 8px);z-index:100;box-sizing:border-box;width:264px;max-width:calc(100vw - 32px);max-height:calc(100dvh - 96px);overflow-y:auto;padding:12px;border:0;border-radius:12px;background:var(--dsw-specific-menu);--dsw-elevation-stroke-color:var(--dsw-alias-border-l1);box-shadow:var(--dsw-elevation-prominent);font-size:12px;line-height:20px;font-weight:400;color:var(--dsw-alias-label-secondary);text-align:left;white-space:normal;cursor:default;-webkit-backdrop-filter:var(--dsw-menu-backdrop-filter);backdrop-filter:var(--dsw-menu-backdrop-filter)}
 .hp-panel-head{display:flex;align-items:center;gap:6px}
 .hp-directory-trigger{display:inline-flex;align-items:center;gap:5px;min-height:28px;padding:3px 7px;border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-tertiary);font:inherit;font-size:12px;white-space:nowrap;cursor:pointer}
 .hp-directory-trigger:hover,.hp-directory-trigger:focus-visible,.hp-directory-trigger[aria-expanded=true]{color:var(--dsw-alias-label-primary)}
@@ -2516,7 +2567,7 @@ ${nativeContextColors}
 .hp-sub-text{margin:0;white-space:pre-wrap;word-break:break-word}
 .hp-sub-tool summary{display:flex;align-items:center;gap:6px;cursor:pointer;font-size:12px;color:var(--dsw-alias-label-secondary);overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .hp-sub-tool pre{max-height:240px;margin:4px 0 0;padding:8px;overflow:auto;border-radius:8px;background:var(--dsw-specific-menu);font-size:12px;line-height:18px;white-space:pre-wrap;word-break:break-word}
-.hp-secret{position:absolute;bottom:100%;left:0;z-index:110;max-height:60vh;overflow:auto;width:340px;padding:16px;border-radius:12px;background:var(--dsw-specific-menu);box-shadow:var(--dsw-elevation-prominent);font-size:14px;-webkit-backdrop-filter:var(--dsw-menu-backdrop-filter);backdrop-filter:var(--dsw-menu-backdrop-filter)}.hp-secret input,.hp-secret select{display:block;box-sizing:border-box;width:100%;margin-top:4px}.hp-secret p{font-size:12px}.hp-fieldset{display:contents;border:0;margin:0;padding:0;min-width:0}.hp-fieldset button:disabled{color:var(--dsw-alias-label-tertiary)}.hp-fieldset button:disabled [class*="chevron"]{color:var(--dsw-alias-label-dimmed)}.hp-alert{max-width:360px;font-size:12px;line-height:18px;color:var(--dsw-alias-state-error-primary)}
+.hp-secret{position:absolute;bottom:100%;left:0;z-index:110;max-height:60vh;overflow:auto;width:340px;max-width:calc(100vw - 32px);box-sizing:border-box;padding:16px;border-radius:12px;background:var(--dsw-specific-menu);box-shadow:var(--dsw-elevation-prominent);font-size:14px;-webkit-backdrop-filter:var(--dsw-menu-backdrop-filter);backdrop-filter:var(--dsw-menu-backdrop-filter)}.hp-secret input,.hp-secret select{display:block;box-sizing:border-box;width:100%;margin-top:4px}.hp-secret p{font-size:12px}.hp-fieldset{display:contents;border:0;margin:0;padding:0;min-width:0}.hp-fieldset button:disabled{color:var(--dsw-alias-label-tertiary)}.hp-fieldset button:disabled [class*="chevron"]{color:var(--dsw-alias-label-dimmed)}.hp-alert{max-width:360px;font-size:12px;line-height:18px;color:var(--dsw-alias-state-error-primary)}
 @keyframes hp-spin{to{transform:rotate(360deg)}}
 .hp-spinner{display:inline-block;width:13px;height:13px;border:1.8px solid currentColor;border-right-color:transparent;border-radius:50%;animation:hp-spin .65s linear infinite;flex-shrink:0}
 .hp-user-editable{position:relative}
@@ -3166,15 +3217,17 @@ export function EditableUserMessage(props: ChatNodeViewProps<'user'> & InjectFac
 }
 
 // ---- sidebar marks: CSS draws logos in idle leading slots and over running status dots ----
-// Brand marks: DeepSeek whale from dsh-client-ui-primitives FishLogo; OpenAI and Claude from Simple Icons (CC0).
+// Brand marks: DeepSeek whale from dsh-client-ui-primitives FishLogo; OpenAI and Claude from Simple Icons (CC0); Antigravity from antigravity.google/press.
 const FISH_LOGO_PATH = 'M22.9168 1.43018C22.6713 1.31018 22.5658 1.53918 22.4223 1.65519C22.3733 1.69269 22.3318 1.74169 22.2903 1.78669C21.9317 2.1697 21.5127 2.42121 20.9657 2.39121C20.1657 2.34621 19.4827 2.59771 18.8787 3.20973C18.7502 2.45521 18.3236 2.0047 17.6746 1.71569C17.3351 1.56568 16.9916 1.41518 16.7536 1.08867C16.5876 0.856163 16.5421 0.597155 16.4591 0.341647C16.4061 0.187643 16.3536 0.0301382 16.1761 0.00363739C15.9836 -0.0263635 15.9081 0.135141 15.8326 0.270145C15.5306 0.822162 15.4136 1.43018 15.4251 2.0462C15.4516 3.43174 16.0366 4.53527 17.1991 5.3203C17.3311 5.4103 17.3651 5.5003 17.3236 5.63181C17.2441 5.90231 17.1501 6.16482 17.0671 6.43533C17.0141 6.60784 16.9351 6.64584 16.7501 6.57033C16.1121 6.30383 15.5611 5.90931 15.074 5.4328C14.2475 4.63328 13.5 3.75075 12.568 3.05973C12.349 2.89822 12.13 2.74822 11.9034 2.60522C10.9524 1.68169 12.028 0.923165 12.277 0.833162C12.5375 0.739159 12.3675 0.41615 11.5259 0.42015C10.6844 0.42365 9.91439 0.705658 8.93286 1.08117C8.78935 1.13767 8.63835 1.17867 8.48384 1.21267C7.59332 1.04367 6.66829 1.00617 5.70226 1.11517C3.88321 1.31768 2.43016 2.1777 1.36213 3.64575C0.0790928 5.4103 -0.222916 7.41536 0.146595 9.50642C0.535106 11.7105 1.66014 13.535 3.38869 14.9616C5.18125 16.4406 7.24581 17.1657 9.60138 17.0266C11.0319 16.9441 12.6245 16.7526 14.421 15.2321C14.874 15.4576 15.3496 15.5476 16.1381 15.6151C16.7456 15.6716 17.3306 15.5851 17.7836 15.4911C18.4931 15.3411 18.4441 14.6841 18.1876 14.5636C16.1081 13.595 16.5646 13.9891 16.1496 13.67C17.2061 12.42 18.8202 10.1979 19.3182 7.17235C19.3672 6.83834 19.4297 6.36783 19.4222 6.09732C19.4182 5.93231 19.4562 5.86831 19.6447 5.84931C20.1657 5.78931 20.6712 5.64681 21.1357 5.3913C22.4833 4.65528 23.0268 3.44624 23.1548 1.9972C23.1738 1.77569 23.1508 1.54668 22.9168 1.43018ZM11.1749 14.4736C9.15936 12.889 8.18184 12.3675 7.77832 12.39C7.40081 12.4125 7.46881 12.8445 7.55182 13.126C7.63882 13.404 7.75182 13.5955 7.91033 13.8396C8.01983 14.0011 8.09533 14.2411 7.80083 14.4216C7.15181 14.8231 6.02327 14.2866 5.97027 14.2601C4.65673 13.4865 3.5587 12.4655 2.78467 11.069C2.03715 9.72493 1.60314 8.28289 1.53164 6.74384C1.51264 6.37233 1.62214 6.24082 1.99215 6.17332C2.47916 6.08332 2.98118 6.06432 3.46769 6.13582C5.52476 6.43633 7.27581 7.35586 8.74385 8.8129C9.58188 9.64243 10.2159 10.634 10.8689 11.6025C11.5634 12.631 12.3105 13.611 13.262 14.4146C13.598 14.6961 13.866 14.9101 14.1225 15.0681C13.349 15.1546 12.058 15.1731 11.1749 14.4746L11.1749 14.4736ZM12.141 8.25988C12.141 8.09488 12.273 7.96338 12.439 7.96338C12.4765 7.96338 12.5105 7.97088 12.541 7.98188C12.5825 7.99688 12.6205 8.01938 12.6505 8.05338C12.7035 8.10588 12.7335 8.18088 12.7335 8.25988C12.7335 8.42489 12.6015 8.55639 12.4355 8.55639C12.2695 8.55639 12.141 8.42489 12.141 8.25988ZM15.1415 9.79893C14.949 9.87793 14.7565 9.94544 14.5715 9.95294C14.2845 9.96794 13.9715 9.85143 13.8015 9.70893C13.5375 9.48742 13.3485 9.36342 13.2695 8.97691C13.2355 8.8119 13.2545 8.55639 13.2845 8.40989C13.3525 8.09438 13.277 7.89187 13.0545 7.70787C12.8735 7.55786 12.643 7.51636 12.39 7.51636C12.2955 7.51636 12.209 7.47486 12.1445 7.44136C12.039 7.38886 11.9519 7.25735 12.035 7.09585C12.0615 7.04335 12.19 6.91584 12.22 6.89334C12.5635 6.69784 12.9595 6.76184 13.326 6.90834C13.6655 7.04735 13.9225 7.30236 14.292 7.66287C14.6695 8.09838 14.7375 8.21838 14.9525 8.54539C15.1225 8.8009 15.277 9.06341 15.3831 9.36392C15.4471 9.55142 15.3641 9.70493 15.1415 9.79893Z';
 const OPENAI_PATH = 'M22.2819 9.8211a5.9847 5.9847 0 0 0-.5157-4.9108 6.0462 6.0462 0 0 0-6.5098-2.9A6.0651 6.0651 0 0 0 4.9807 4.1818a5.9847 5.9847 0 0 0-3.9977 2.9 6.0462 6.0462 0 0 0 .7427 7.0966 5.98 5.98 0 0 0 .511 4.9107 6.051 6.051 0 0 0 6.5146 2.9001A5.9847 5.9847 0 0 0 13.2599 24a6.0557 6.0557 0 0 0 5.7718-4.2058 5.9894 5.9894 0 0 0 3.9977-2.9001 6.0557 6.0557 0 0 0-.7475-7.0729zm-9.022 12.6081a4.4755 4.4755 0 0 1-2.8764-1.0408l.1419-.0804 4.7783-2.7582a.7948.7948 0 0 0 .3927-.6813v-6.7369l2.02 1.1686a.071.071 0 0 1 .038.052v5.5826a4.504 4.504 0 0 1-4.4945 4.4944zm-9.6607-4.1254a4.4708 4.4708 0 0 1-.5346-3.0137l.142.0852 4.783 2.7582a.7712.7712 0 0 0 .7806 0l5.8428-3.3685v2.3324a.0804.0804 0 0 1-.0332.0615L9.74 19.9502a4.4992 4.4992 0 0 1-6.1408-1.6464zM2.3408 7.8956a4.485 4.485 0 0 1 2.3655-1.9728V11.6a.7664.7664 0 0 0 .3879.6765l5.8144 3.3543-2.0201 1.1685a.0757.0757 0 0 1-.071 0l-4.8303-2.7865A4.504 4.504 0 0 1 2.3408 7.872zm16.5963 3.8558L13.1038 8.364 15.1192 7.2a.0757.0757 0 0 1 .071 0l4.8303 2.7913a4.4944 4.4944 0 0 1-.6765 8.1042v-5.6772a.79.79 0 0 0-.407-.667zm2.0107-3.0231l-.142-.0852-4.7735-2.7818a.7759.7759 0 0 0-.7854 0L9.409 9.2297V6.8974a.0662.0662 0 0 1 .0284-.0615l4.8303-2.7866a4.4992 4.4992 0 0 1 6.6802 4.66zM8.3065 12.863l-2.02-1.1638a.0804.0804 0 0 1-.038-.0567V6.0742a4.4992 4.4992 0 0 1 7.3757-3.4537l-.142.0805L8.704 5.459a.7948.7948 0 0 0-.3927.6813zm1.0976-2.3654l2.602-1.4998 2.6069 1.4998v2.9994l-2.5974 1.4997-2.6067-1.4997Z';
 const CLAUDE_PATH = 'm4.7144 15.9555 4.7174-2.6471.079-.2307-.079-.1275h-.2307l-.7893-.0486-2.6956-.0729-2.3375-.0971-2.2646-.1214-.5707-.1215-.5343-.7042.0546-.3522.4797-.3218.686.0608 1.5179.1032 2.2767.1578 1.6514.0972 2.4468.255h.3886l.0546-.1579-.1336-.0971-.1032-.0972L6.973 9.8356l-2.55-1.6879-1.3356-.9714-.7225-.4918-.3643-.4614-.1578-1.0078.6557-.7225.8803.0607.2246.0607.8925.686 1.9064 1.4754 2.4893 1.8336.3643.3035.1457-.1032.0182-.0728-.164-.2733-1.3539-2.4467-1.445-2.4893-.6435-1.032-.17-.6194c-.0607-.255-.1032-.4674-.1032-.7285L6.287.1335 6.6997 0l.9957.1336.419.3642.6192 1.4147 1.0018 2.2282 1.5543 3.0296.4553.8985.2429.8318.091.255h.1579v-.1457l.1275-1.706.2368-2.0947.2307-2.6957.0789-.7589.3764-.9107.7468-.4918.5828.2793.4797.686-.0668.4433-.2853 1.8517-.5586 2.9021-.3643 1.9429h.2125l.2429-.2429.9835-1.3053 1.6514-2.0643.7286-.8196.85-.9046.5464-.4311h1.0321l.759 1.1293-.34 1.1657-1.0625 1.3478-.8804 1.1414-1.2628 1.7-.7893 1.36.0729.1093.1882-.0183 2.8535-.607 1.5421-.2794 1.8396-.3157.8318.3886.091.3946-.3278.8075-1.967.4857-2.3072.4614-3.4364.8136-.0425.0304.0486.0607 1.5482.1457.6618.0364h1.621l3.0175.2247.7892.522.4736.6376-.079.4857-1.2142.6193-1.6393-.3886-3.825-.9107-1.3113-.3279h-.1822v.1093l1.0929 1.0686 2.0035 1.8092 2.5075 2.3314.1275.5768-.3218.4554-.34-.0486-2.2039-1.6575-.85-.7468-1.9246-1.621h-.1275v.17l.4432.6496 2.3436 3.5214.1214 1.0807-.17.3521-.6071.2125-.6679-.1214-1.3721-1.9246L14.38 17.959l-1.1414-1.9428-.1397.079-.674 7.2552-.3156.3703-.7286.2793-.6071-.4614-.3218-.7468.3218-1.4753.3886-1.9246.3157-1.53.2853-1.9004.17-.6314-.0121-.0425-.1397.0182-1.4328 1.9672-2.1796 2.9446-1.7243 1.8456-.4128.164-.7164-.3704.0667-.6618.4008-.5889 2.386-3.0357 1.4389-1.882.929-1.0868-.0062-.1579h-.0546l-6.3385 4.1164-1.1293.1457-.4857-.4554.0608-.7467.2307-.2429 1.9064-1.3114Z';
+const ANTIGRAVITY_PATH = 'M175.277 181.636C185.19 189.071 200.06 184.115 186.429 170.484C145.536 130.83 154.211 21.7824 103.404 21.7824C52.598 21.7824 61.2722 130.83 20.3793 170.484C5.50921 185.354 21.6185 189.071 31.532 181.636C69.9465 155.614 67.4681 109.764 103.404 109.764C139.34 109.764 136.862 155.614 175.277 181.636Z';
+const ANTIGRAVITY_MARK = 'radial-gradient(62% 62% at 24% 16%,#FBBC04 0%,transparent 70%),radial-gradient(64% 64% at 86% 24%,#FC413D 0%,transparent 72%),radial-gradient(68% 68% at 8% 48%,#00B95C 0%,transparent 74%),#3186FF';
 const svg = (viewBox: string, path: string) => `url("data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="${viewBox}"><path d="${path}"/></svg>`)}")`;
-const logos: Record<HarnessMeta['kind'], { mask: string; color: string }> = {
+const logos: Record<HarnessMeta['kind'], { mask: string; color: string; mark?: string }> = {
   dsh: { color: '#4D6BFE', mask: svg('0 0 23.16 17.04', FISH_LOGO_PATH) },
   codex: { color: '#10A37F', mask: svg('0 0 24 24', OPENAI_PATH) },
-  antigravity: { color: '#4285F4', mask: svg('0 0 24 24', 'M2 20 10 4h4l8 16h-5l-5-11-5 11z') },
+  antigravity: { color: '#4285F4', mask: svg('14 21 178.5 165', ANTIGRAVITY_PATH), mark: ANTIGRAVITY_MARK },
   // A plain π: crossbar with two legs.
   pi: { color: '#8B5CF6', mask: svg('0 0 24 24', 'M3 4h18v3.2h-3.6V20h-3.4V7.2h-4V20H6.6V7.2H3z') },
   devin: { color: '#2499CB', mask: svg('0 0 24 24', 'M3 2h8a10 10 0 0 1 0 20H3V2zm5 5v10h3a5 5 0 0 0 0-10H8z') },
@@ -3200,14 +3253,12 @@ const COMMON_MARK_STYLES =
   + `\n:is([data-hp-harness="opencode"],[data-hp-harness="workbuddy"])[data-hp-running]>span:first-child::before{--hp-running-mark-color:var(--dsw-alias-state-business-primary);--hp-logo-min-opacity:1}`
   + `\n@keyframes hp-logo-breathe{0%,100%{opacity:var(--hp-logo-min-opacity,.55);transform:scale(.9)}50%{opacity:1;transform:scale(1.06)}}`
   + `\n@media (prefers-reduced-motion:reduce){[data-hp-running]>span:first-child::before,[role="treeitem"][aria-selected="true"][data-hp-harness]{animation:none}}`
-  // Hide the sidebar New Session control in both expanded and collapsed states (including macOS collapsed shell.leading); the Agent board still anchors to the hidden element.
-  + `\n[class*="_sidebarCol"] [class*="_newSessionRow"],[class*="_sidebarCol"] button[class*="_newSession"],[data-shell-leading] [class*="_controls"]>*:not([data-sidebar-opener]):not(:has([data-sidebar-opener])),[data-shell-leading] button:not([data-sidebar-opener]){display:none !important}`
-  // Collapsed sidebar hides all body sections (Agent board, panel launchers, workspaces, footer), keeping only the reopen toggle.
+  // Collapsed sidebar hides body sections (Agent board, panel launchers, workspaces, footer), keeping the reopen toggle and New Session control.
   + `\n[class*="_sidebarCol"] [class*="_root"]:has(>[class*="_logoRow"])[class*="_collapsed"] :is([data-hp-agents],[class*="_panelList"],[class*="_regionArea"],[class*="_footArea"]){display:none !important}`
-  // Move panel launchers into New Session's seat above the Agent board as a horizontal icon bar without reparenting React nodes.
+  // Place panel launchers as a horizontal icon bar between New Session and the Agent board without reparenting React nodes.
   + `\n${sidebarRoot}>[class*="_scrollRegion"],${sidebarRoot}>[class*="_scrollRegion"]>[class*="_scrollArea"]{display:contents;container-type:normal}`
   + `\n${sidebarRoot} [class*="_scrollArea"]::before,${sidebarRoot} [class*="_scrollArea"]::after,${sidebarRoot}>[class*="_scrollRegion"]>[class*="_scrollFade"]{display:none}`
-  + `\n${sidebarRoot} [class*="_panelList"]{order:1;flex:none;display:flex;flex-direction:row;align-items:center;gap:4px;margin:0 0 4px;padding:0;overflow-x:auto;scrollbar-width:none}`
+  + `\n${sidebarRoot} [class*="_panelList"]{order:1;flex:none;display:flex;flex-direction:row;align-items:center;gap:4px;margin:4px 0;padding:0;overflow-x:auto;scrollbar-width:none}`
   + `\n${sidebarRoot} [class*="_panelList"]::-webkit-scrollbar{display:none}`
   + `\n${sidebarRoot} [class*="_panelList"]>*{flex:1 1 0;min-width:32px;display:flex}`
   + `\n${sidebarRoot} [class*="_panelList"] [class*="_panelEntry"]{border-inline:0;border-radius:var(--dsw-radius-md);background-clip:border-box}`
@@ -3237,7 +3288,7 @@ function buildMarkStyles(catalog: readonly HarnessMeta[] = BUILTIN_HARNESS_META)
     const base = logos[item.kind];
     if (!base) return [];
     const color = base.color;
-    const markColor = (item.id === 'opencode' || item.id === 'workbuddy') ? `var(--hp-running-mark-color,${color})` : color;
+    const markColor = (item.id === 'opencode' || item.id === 'workbuddy') ? `var(--hp-running-mark-color,${color})` : (base.mark ?? color);
     return [
       `[data-hp-harness="${item.id}"]${emptyStatusCell}::before,[data-hp-harness="${item.id}"]:not([data-hp-closed])>span:first-child::before{content:"";width:14px;height:14px;background:${markColor};-webkit-mask:${base.mask} center/contain no-repeat;mask:${base.mask} center/contain no-repeat}`
       // The host paints the selected row with its hover gray; tint it with the session's Harness color instead.

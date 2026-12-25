@@ -39,11 +39,11 @@
 将发布包加入 DSH Profile，然后启动 DSH：
 
 ```sh
-dsh plugin --profile web add /absolute/path/dsh-harness-provider-0.2.15.tgz
+dsh plugin --profile web add /absolute/path/dsh-harness-provider-0.2.18.tgz
 dsh --profile web
 ```
 
-桌面版可在插件管理器中安装同一个 `dsh-harness-provider-0.2.15.tgz`，然后重新启动 DSH。
+桌面版可在插件管理器中安装同一个 `dsh-harness-provider-0.2.18.tgz`，然后重新启动 DSH。
 
 外部 Harness 不需要 DeepSeek API Key。首次引导时可以选择“稍后配置”；插件会在当前会话使用外部 Harness 时跳过 DeepSeek 凭据引导。
 
@@ -78,12 +78,12 @@ dsh --profile web
 | --- | --- | --- |
 | Codex | 逐项审批、自动审批、完全权限 | 自动审批（`agent`） |
 | Claude Code | 默认、接受编辑、计划、自动；符合条件时提供完全权限 | 自动（`auto`） |
-| Antigravity | 默认、接受编辑、自动、计划模式、完全权限 | 自动（`auto`） |
+| Antigravity | 默认、接受编辑、计划模式、自动（账号可用时）、跳过审批（`--dangerously-skip-permissions`） | 自动（`auto`）；当前 agy 不提供时用其当前默认模式（通常是 `default`） |
 | Devin | Code、Smart、Ask、Plan、Bypass Permissions | Code（`accept-edits`） |
 | WorkBuddy | 请求批准、接受编辑、计划模式、自动、拒绝需审批的操作、跳过常规审批、完全访问权限 | 请求批准（`default`） |
 | Pi | 完全权限、只读免问、逐条确认（由插件随会话加载的 Pi 扩展实现审批） | 完全权限（`default`） |
 
-新会话首次绑定和切换 Harness 时，权限不从来源映射，而是使用设置 **内置 Harness** / **自定义 Harness** 中该 Harness 的权限；未设置或该模式已不提供时使用初始默认：Codex 自动（`agent`）、Claude Code 和 Antigravity 自动（`auto`）、Pi 完全权限（`default`）、OpenCode 逐条确认（`ask`）、WorkBuddy 请求批准（`default`），自定义 Harness 随底座。切到 DSH 原生时，按 DSH 原生一行设置的模型、推理强度和权限预设生效（未设置时保持宿主默认，不修改宿主自身设置）；新的 DSH 原生会话只在首次打开时应用一次。未发消息前切回刚才的外部 Harness 时，仍无损恢复它原来的模型、权限和会话；切回 DSH 原生时则重新应用 DSH 原生一行的设置（有设置时会覆盖该会话此前在原生下的选择）。Antigravity 默认自动模式，原生模式（默认、接受编辑、自动、计划模式）间可实时切换，切入或切出完全权限会重启 `agy` 进程并以新参数恢复会话。Pi 默认完全权限；切换到只读免问或逐条确认会重启 Pi 进程，下一轮对话以新模式继续。Pi 在只读会话之外没有只读模式。Claude Code 的当前模型不支持自动模式时会退回接受编辑。运行期间不能切换模型、推理强度或权限模式。
+新会话首次绑定和切换 Harness 时，权限不从来源映射，而是使用设置 **内置 Harness** / **自定义 Harness** 中该 Harness 的权限；未设置或该模式已不提供时使用初始默认：Codex 自动（`agent`）、Claude Code 自动（`auto`）、Antigravity 自动（`auto`；agy 不提供自动模式时使用它返回的当前默认模式，通常是 `default`）、Pi 完全权限（`default`）、OpenCode 逐条确认（`ask`）、WorkBuddy 请求批准（`default`），自定义 Harness 随底座。切到 DSH 原生时，按 DSH 原生一行设置的模型、推理强度和权限预设生效（未设置时保持宿主默认，不修改宿主自身设置）；新的 DSH 原生会话只在首次打开时应用一次。未发消息前切回刚才的外部 Harness 时，仍无损恢复它原来的模型、权限和会话；切回 DSH 原生时则重新应用 DSH 原生一行的设置（有设置时会覆盖该会话此前在原生下的选择）。Antigravity 默认自动模式；agy 不提供自动模式时，新会话改用其当前默认模式，旧绑定中的 `auto` 会回退到 `default` 后继续。它提供的原生模式（默认、接受编辑、计划，以及账号可用的自动模式）间可实时切换，切入或切出“跳过审批”会重启 `agy` 进程并以新参数恢复会话。Pi 默认完全权限；切换到只读免问或逐条确认会重启 Pi 进程，下一轮对话以新模式继续。Pi 在只读会话之外没有只读模式。Claude Code 的当前模型不支持自动模式时会退回接受编辑。运行期间不能切换模型、推理强度或权限模式。
 
 ### 会话工作目录
 
@@ -137,7 +137,7 @@ Codex / Claude Code 会话点输入栏的 **+**（或输入 `/link`），在“�
 
 默认直接调用本机 `agy` CLI 内置的原生 ACP 服务（`agy acp --stdio`），复用已有的 `agy` 登录；可通过 `AGY_BIN` 指定 `agy` 路径，或设置 `ANTIGRAVITY_ACP_PATH` 覆盖为自定义 ACP 可执行文件。
 
-- 支持在权限菜单选择 **默认**（编辑和命令前询问）、**接受编辑**、**自动**（默认）、**计划模式** 和 **完全权限**（继承 DSH 只读为计划模式、完全访问为完全权限）。普通模式直接通过 `agy acp --stdio` 运行并按需弹窗审批，原生模式间实时切换；仅完全权限传入 `--dangerously-skip-permissions`（切入/切出时自动重启并恢复会话）；只读会话以计划模式加沙箱（`--sandbox` + `mode=plan`）运行；受控会话（如 Superagent 执行器）以完全权限运行；带继承上下文的分支不提供此选项。
+- 支持在权限菜单选择 **默认**（编辑和命令前询问）、**接受编辑**、**自动**（默认；当前 agy 不提供时回退为它返回的当前默认模式）、**计划模式** 和 **跳过审批**（以 `--dangerously-skip-permissions` 启动 agy：文件修改、命令和 MCP 工具调用都会自动批准，不再询问；下次启动 agy 进程时生效）。普通模式直接通过 `agy acp --stdio` 运行并按需弹窗审批，原生模式间实时切换；仅跳过审批传入 `--dangerously-skip-permissions`（切入/切出时自动重启并恢复会话）；只读会话以计划模式加沙箱（`--sandbox` + `mode=plan`）运行；受控会话（如 Superagent 执行器）以跳过审批运行；带继承上下文的分支不提供此选项。
 - 模型与推理强度在菜单中分开展示；流式思考、工具调用过程、用量统计和历史回放均由原生 ACP 服务端提供，DSH 进展反馈与宿主说明通过 `_meta.antigravity.systemPrompt.append` 传入。
 - 账户额度通过 `agy -p /usage` 读取，默认优先展示 Gemini 5 小时窗口，展开可查看周限额与其他模型分组额度。
 

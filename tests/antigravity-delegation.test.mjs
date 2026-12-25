@@ -463,7 +463,65 @@ const conn = agent({ name: 'Antigravity ACP Server' })
   }
 });
 
-test('Antigravity 支持五档权限选择、原生模式实时切换、工具审批与完全权限重启切换', async () => {
+test('Antigravity 旧绑定中的自动模式在当前 agy 不提供时回退到默认模式，未知模式仍被拒绝', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-agy-auto-fallback-'));
+  const script = join(root, 'agy-no-auto-peer.mjs');
+  const log = join(root, 'log.jsonl');
+  await writeFile(script, `
+import { agent, ndJsonStream } from '${import.meta.resolve('@agentclientprotocol/sdk/unstable')}';
+import { appendFileSync } from 'node:fs';
+import { Readable, Writable } from 'node:stream';
+const note = value => appendFileSync(${JSON.stringify(log)}, JSON.stringify(value) + '\\n');
+let mode = 'default';
+const configOptions = () => [
+  { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: 'gemini-4-neon', options: [
+    { value: 'gemini-4-neon', name: 'Gemini 4 Neon' },
+  ] },
+  { id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: mode, options: [
+    { value: 'default', name: 'Default' },
+    { value: 'accept-edits', name: 'Accept edits' },
+    { value: 'plan', name: 'Plan' },
+  ] },
+];
+agent({ name: 'agy-no-auto' })
+  .onRequest('initialize', () => ({ protocolVersion: 1, agentCapabilities: { loadSession: true, sessionCapabilities: { load: {}, close: {} } }, authMethods: [] }))
+  .onRequest('session/new', () => ({ sessionId: 'agy-no-auto-1', configOptions: configOptions() }))
+  .onRequest('session/load', () => ({ sessionId: 'agy-no-auto-1', configOptions: configOptions() }))
+  .onRequest('session/set_config_option', ({ params }) => {
+    note({ set: params });
+    if (params.configId === 'mode') mode = params.value;
+    return { configOptions: configOptions() };
+  })
+  .onRequest('session/close', () => ({}))
+  .connect(ndJsonStream(Writable.toWeb(process.stdout), Readable.toWeb(process.stdin)));
+`);
+  await chmod(script, 0o755);
+  const adapter = new AcpAdapter({
+    environment: {},
+    profile: { harnessId: 'antigravity', spawn: env => ({ command: process.execPath, args: [script], env }) },
+  });
+  try {
+    const opened = await adapter.open({ kind: 'create', cwd: root, permissionModeId: 'auto' });
+    assert.equal(opened.ok, true, opened.ok ? '' : opened.error.message);
+    assert.equal(opened.value.initialState.effectivePermissionModeId, 'default');
+    const nativeRef = opened.value.initialState.nativeRef;
+    await opened.value.close();
+
+    const resumed = await adapter.open({ kind: 'resume', cwd: root, nativeRef, permissionModeId: 'auto' });
+    assert.equal(resumed.ok, true, resumed.ok ? '' : resumed.error.message);
+    assert.equal(resumed.value.initialState.effectivePermissionModeId, 'default');
+    await resumed.value.close();
+
+    const sets = (await readFile(log, 'utf8')).trim().split('\n').map(line => JSON.parse(line).set);
+    assert.ok(sets.some(entry => entry.configId === 'mode' && entry.value === 'default'));
+    assert.equal((await adapter.open({ kind: 'create', cwd: root, permissionModeId: 'unknown-mode' })).ok, false);
+  } finally {
+    await adapter.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('Antigravity 支持五档权限选择、原生模式实时切换、工具审批与跳过审批重启切换', async () => {
   const { antigravityProfile } = await import('../dist/acp-profiles.js');
   // 1. spawn 参数：仅 bypassPermissions 传 --dangerously-skip-permissions，讨论传 --sandbox，其余无额外标志
   const base = antigravityProfile(defaultSettings, {});
@@ -529,6 +587,9 @@ const conn = agent({ name: 'Antigravity Perm Fixture' })
     assert.deepEqual(inspected.permissionModes.modes.map(m => [m.id, !!m.dangerous]), [
       ['default', false], ['accept-edits', false], ['auto', false], ['plan', false], ['bypassPermissions', true],
     ]);
+    const skip = inspected.permissionModes.modes.find(mode => mode.id === 'bypassPermissions');
+    assert.equal(skip?.label, '跳过审批');
+    assert.equal(skip?.description, '以 --dangerously-skip-permissions 启动 agy：文件修改、命令和 MCP 工具调用都会自动批准，不再询问。下次启动 agy 进程时生效。');
 
     // 3. 拒绝 blocked 与未知权限模式
     assert.equal((await adapter.open({ kind: 'create', cwd: root, permissionModeId: 'blocked' })).ok, false);
@@ -562,7 +623,7 @@ const conn = agent({ name: 'Antigravity Perm Fixture' })
     assert.equal((await session.execute({ type: 'permissionMode.select', permissionModeId: 'bypassPermissions' })).ok, true);
     let ended = false;
     for (;;) { const next = await output.next(); if (next.done) { ended = true; break; } }
-    assert.equal(ended, true, '切入完全权限必须关闭旧进程');
+    assert.equal(ended, true, '切入跳过审批必须关闭旧进程');
 
     // 6. 以 bypassPermissions 恢复会话后，切换模型不会把有效权限覆盖回 default；切回 auto 再次关闭进程
     const resumed = await adapter.open({ kind: 'resume', cwd: root, nativeRef: session.initialState.nativeRef, permissionModeId: 'bypassPermissions' });
@@ -574,7 +635,7 @@ const conn = agent({ name: 'Antigravity Perm Fixture' })
     assert.equal((await resumed.value.execute({ type: 'permissionMode.select', permissionModeId: 'auto' })).ok, true);
     let ended2 = false;
     for (;;) { const next = await out2.next(); if (next.done) { ended2 = true; break; } }
-    assert.equal(ended2, true, '切出完全权限必须关闭旧进程');
+    assert.equal(ended2, true, '切出跳过审批必须关闭旧进程');
 
     const entries = (await readFile(log, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
     const spawns = entries.filter(e => e.spawn).map(e => e.spawn);
@@ -614,7 +675,7 @@ window.__AgyPermTest = { React, useState, createRoot, HarnessPermission, zh, en,
         { id: 'accept-edits', label: 'Accept edits', dangerous: false },
         { id: 'auto', label: 'Auto', dangerous: false },
         { id: 'plan', label: 'Plan', dangerous: false },
-        { id: 'bypassPermissions', label: '完全访问', dangerous: true },
+        { id: 'bypassPermissions', label: '跳过审批', dangerous: true },
       ];
       let permission = 'auto';
       const listeners = new Set();
@@ -638,14 +699,16 @@ window.__AgyPermTest = { React, useState, createRoot, HarnessPermission, zh, en,
     const zhChip = page.locator('#zh-seat button.hp-chip');
     await expect(zhChip).toContainText('自动');
     await zhChip.click();
-    assert.deepEqual(await page.locator('#zh-seat [role="menuitemradio"]').allTextContents(), ['默认', '接受编辑', '自动', '计划模式', '完全权限']);
+    assert.deepEqual(await page.locator('#zh-seat [role="menuitemradio"] .hp-option-name').allTextContents(), ['默认', '接受编辑', '自动', '计划模式', '跳过审批']);
+    await expect(page.locator('#zh-seat [role="menuitemradio"]', { hasText: '跳过审批' }).locator('.hp-option-hint')).toHaveText('以 --dangerously-skip-permissions 启动 agy：文件修改、命令和 MCP 工具调用都会自动批准，不再询问。下次启动 agy 进程时生效。');
     await page.locator('#zh-seat [role="menuitemradio"]', { hasText: '接受编辑' }).click();
     await expect(zhChip).toContainText('接受编辑');
 
     const enChip = page.locator('#en-seat button.hp-chip');
     await expect(enChip).toContainText('Accept edits');
     await enChip.click();
-    assert.deepEqual(await page.locator('#en-seat [role="menuitemradio"]').allTextContents(), ['Default', 'Accept edits', 'Auto mode', 'Plan mode', 'Full access']);
+    assert.deepEqual(await page.locator('#en-seat [role="menuitemradio"] .hp-option-name').allTextContents(), ['Default', 'Accept edits', 'Auto mode', 'Plan mode', 'Skip approvals']);
+    await expect(page.locator('#en-seat [role="menuitemradio"]', { hasText: 'Skip approvals' }).locator('.hp-option-hint')).toHaveText('Starts agy with --dangerously-skip-permissions: file edits, commands, and MCP tool calls are approved automatically without prompting. Takes effect on the next agy process start.');
     await page.locator('#en-seat [role="menuitemradio"]', { hasText: 'Default' }).click();
     await expect(zhChip).toContainText('默认');
     assert.deepEqual(await page.evaluate(() => window.__picked), ['accept-edits', 'default']);

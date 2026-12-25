@@ -549,12 +549,13 @@ async function waitFor<T>(work: () => T | undefined, timeoutMs: number): Promise
 const withPermissionModes = <T extends Opened>(profile: AcpProfile, opened: T, discussion?: true): T =>
   profile.permissionModes ? { ...opened, modes: profile.permissionModes(discussion), configOptions: opened.configOptions?.filter(option => option.category !== 'mode') } : opened;
 
-/** Appends `--dangerously-skip-permissions` as Antigravity's full-access mode and preserves it across config updates. */
+/** Appends `--dangerously-skip-permissions` as Antigravity's skip-approvals mode and preserves it across config updates. */
 function withAntigravityPermission(catalogs: Catalogs, bypassPermissions = false): Catalogs {
   if (!catalogs.permissionModes) return catalogs;
   const modes = catalogs.permissionModes.modes.some(mode => mode.id === 'bypassPermissions')
     ? catalogs.permissionModes.modes
-    : [...catalogs.permissionModes.modes, { id: harnessPermissionModeIdSchema.parse('bypassPermissions'), label: '完全访问', description: '跳过所有工具权限确认', dangerous: true }];
+    : [...catalogs.permissionModes.modes, { id: harnessPermissionModeIdSchema.parse('bypassPermissions'), label: '跳过审批',
+      description: '以 --dangerously-skip-permissions 启动 agy：文件修改、命令和 MCP 工具调用都会自动批准，不再询问。下次启动 agy 进程时生效。', dangerous: true }];
   return {
     ...catalogs,
     permissionModes: { modes, defaultModeId: bypassPermissions ? harnessPermissionModeIdSchema.parse('bypassPermissions') : catalogs.permissionModes.defaultModeId },
@@ -1189,10 +1190,13 @@ class AcpSession implements HarnessSession {
     const mode = input.permissionModeId ? profile.legacyPermissionModes?.[input.permissionModeId] ?? input.permissionModeId : undefined;
     // agy-acp persists a new session binding on set_config_option, even before its first prompt.
     if ((profile.kind ?? profile.harnessId) === 'antigravity') {
-      if (!input.discussion && mode && !this.#catalogs.permissionModes?.modes.some(entry => entry.id === mode)) {
+      const offered = this.#catalogs.permissionModes?.modes.some(entry => entry.id === mode) ?? false;
+      if (!input.discussion && mode && !offered && mode !== 'auto') {
         throw new Error(`这个 Harness 不支持权限模式 ${mode}`);
       }
-      const target = input.discussion ? 'plan' : mode === 'bypassPermissions' ? 'default' : mode ?? this.#catalogs.currentMode ?? 'default';
+      // `auto` is Antigravity's default when offered; a version or account without it starts in the native default mode instead.
+      const target = input.discussion ? 'plan' : mode === 'bypassPermissions' ? 'default'
+        : mode === 'auto' && !offered ? 'default' : mode ?? this.#catalogs.currentMode ?? 'default';
       await this.#setConfig('mode', target);
       if (input.discussion && this.#catalogs.configOptions.get('sandbox')?.currentValue === false) {
         await this.#setConfig('sandbox', true);
