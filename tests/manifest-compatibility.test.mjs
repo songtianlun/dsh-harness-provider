@@ -31,7 +31,7 @@ test('plugin peers accept DSH 0.2.2-rc.2, rc.3 and rc.5 but reject the untested 
   assert.equal(evaluatePluginCompatibility(manifest, {}, '0.2.2-rc.5'), undefined);
 });
 
-test('plugin peers accept DSH 0.3.0-rc.1 through rc.5 but reject the untested rc.6', async () => {
+test('plugin peers accept DSH 0.3.0-rc.1 through rc.5 and 0.4.0-alpha.1+ but reject the untested 0.3.0-rc.6', async () => {
   const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
   assert.equal(evaluatePluginCompatibility(manifest, {}, '0.3.0-rc.1'), undefined);
   assert.equal(evaluatePluginCompatibility(manifest, {}, '0.3.0-rc.2'), undefined);
@@ -39,6 +39,8 @@ test('plugin peers accept DSH 0.3.0-rc.1 through rc.5 but reject the untested rc
   assert.equal(evaluatePluginCompatibility(manifest, {}, '0.3.0-rc.4'), undefined);
   assert.equal(evaluatePluginCompatibility(manifest, {}, '0.3.0-rc.5'), undefined);
   assert.ok(evaluatePluginCompatibility(manifest, {}, '0.3.0-rc.6'));
+  assert.equal(evaluatePluginCompatibility(manifest, {}, '0.4.0-alpha.1'), undefined);
+  assert.equal(evaluatePluginCompatibility(manifest, {}, '0.4.0'), undefined);
 });
 
 test('plugin peers include the Cordis and Schemastery versions bundled with DSH 0.2.2-rc.5', async () => {

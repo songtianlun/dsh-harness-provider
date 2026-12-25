@@ -1,5 +1,10 @@
 # Harness 能力补齐
 
+## 兼容 DSH 0.4.0-alpha.1 及 0.4.x（2026-12-25，插件 0.2.22）
+
+- 修改：为 9 个 `@deepseek-ai/dsh-*` peer 追加 `^0.4.0-alpha.1`，为 `@deepseek-ai/cordis` 追加 `^4.2.2-alpha.3`，为 `@deepseek-ai/schemastery` 追加 `^3.20.2-alpha.3`，同步纳入精简版 `README.md`。
+- 验证：在 DSH `0.4.0-alpha.1` 实际环境下，`evaluatePluginCompatibility` 返回兼容，`npm run build` 与核心后端/清单/设置/界面测试全部通过。
+
 ## npm 公开发布与设置页开源信息（2026-12-25，插件 0.2.21）
 
 - 修改：
