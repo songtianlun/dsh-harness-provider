@@ -1,9 +1,30 @@
 {
-  "name": "dsh-harness-provider",
+  "name": "@songtianlun/dsh-harness-provider",
   "version": "0.2.20",
-  "private": true,
+  "description": "Use Codex, Claude Code, Antigravity, Pi, OpenCode, WorkBuddy, and Devin directly as external Harnesses in DeepSeek Harness (customized fork).",
   "type": "module",
   "license": "MIT",
+  "publishConfig": {
+    "access": "public"
+  },
+  "keywords": [
+    "dsh",
+    "deepseek",
+    "deepseek-harness",
+    "dsh-plugin",
+    "acp",
+    "antigravity",
+    "claude-code",
+    "codex"
+  ],
+  "homepage": "https://github.com/songtianlun/dsh-harness-provider#readme",
+  "bugs": {
+    "url": "https://github.com/songtianlun/dsh-harness-provider/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/songtianlun/dsh-harness-provider.git"
+  },
   "scripts": {
     "probe": "node experiments/dsh-extension-probe.mjs",
     "build": "node scripts/build.mjs",
